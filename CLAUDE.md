@@ -14,6 +14,7 @@ boosting rounds). Next: 1c (leakage, conflicting labels, data basics), 1d (imbal
 `lens.py` (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
 (prompt, JSON schema, validation), `experiments.py` (apply, undo, scoring, export, auto).
 `tests/`, `benchmarks/` (evaluation), `data/` (downloaded datasets, gitignored).
+`docs/report-rules.md` maps every line of the report to its rule: update it with each new one.
 
 ## Decisions
 - Python `>=3.11`, develop on 3.12
