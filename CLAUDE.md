@@ -23,15 +23,43 @@ Package skeleton only. Next: plan stage 1, `diagnose()`.
 
 ## Proposed API (not final)
 ```python
-from boostlens import BoostLens
+from boostlens import BoostLens, Context
 
-lens = BoostLens(model, X_train, y_train, metric="roc_auc",
-                 description="Predict customer churn", llm="any-provider")
+lens = BoostLens(
+    model, X_train, y_train, metric="average_precision",
+    context=Context(  # optional
+        description="Detect fraudulent card transactions",
+        time_column="transaction_date",
+        group_column="customer_id",
+        priority="recall",
+    ),
+    llm="any-provider",
+)
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
 result = lens.apply(plan[:3])     # test chosen ones
 best = lens.auto(budget_trials=50, max_cost_usd=2)
 ```
+
+## Inputs
+Required: `model`, `X_train`, `y_train`, `metric`. The task type is inferred.
+Optional `context=Context(...)`:
+
+| Field | Use |
+|---|---|
+| `description` | Problem and domain, for the LLM's feature ideas |
+| `time_column` | Time-based validation |
+| `group_column` | Each group stays entirely in train or in validation |
+| `feature_descriptions` | Meaning of unclear column names |
+| `priority` | Which errors cost more, e.g. `"recall"` |
+| `constraints` | Features that must not be dropped or used, model size or speed limits |
+
+- `diagnose()` works without context and states its assumptions
+  ("no time column given, so I used random folds")
+- When something is suspicious, the report asks a targeted question, e.g. whether a near-perfect
+  predictor is known at prediction time
+- Code enforces `time_column`, `group_column` and `constraints`, on every split including the test
+  set; never rely on the LLM for them
 
 ## Modes
 - Advise (default): diagnose and explain only
@@ -51,6 +79,7 @@ Changes can be undone. The winning pipeline exports as plain Python.
 - A locked test set the LLM never sees
 - No free-form code execution in v1
 - No raw rows sent to the LLM by default
+- Free text and column names can be sensitive: document everything sent to the LLM
 - Limits on trials, time and cost
 - No normalization or scaling suggestions for tree boosters
 

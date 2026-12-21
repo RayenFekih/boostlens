@@ -8,10 +8,18 @@ shows proof.
 ## Proposed API
 
 ```python
-from boostlens import BoostLens
+from boostlens import BoostLens, Context
 
-lens = BoostLens(model, X_train, y_train, metric="roc_auc",
-                 description="Predict customer churn", llm="any-provider")
+lens = BoostLens(
+    model, X_train, y_train, metric="average_precision",
+    context=Context(  # optional
+        description="Detect fraudulent card transactions",
+        time_column="transaction_date",
+        group_column="customer_id",
+        priority="recall",
+    ),
+    llm="any-provider",
+)
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
 result = lens.apply(plan[:3])     # test chosen ones
