@@ -35,6 +35,14 @@ Terms:
 | `underfitting` | skill on the training data is below 0.2 by more than the noise. Skill = (training − guess) / (perfect − guess), where the guess ignores the features | `diagnostics.py` |
 | `boosting_rounds`, too many | the best round beats the last one by more than the noise **and** 0.005 (error metrics: 2%) | `diagnostics.py` |
 | `boosting_rounds`, too few | not "too many", and the last fifth of the rounds still gained more than the noise **and** 0.005 (2%) | `diagnostics.py` |
+| `leakage`, one feature | a small model on that feature alone reaches AUC 0.98 (regression: R² 0.95) in validation | `diagnostics.py` |
+| `leakage`, whole model | no single feature does, but your model reaches AUC 0.99 (R² 0.98) | `diagnostics.py` |
+| `leakage`, dominance | neither of the above, the model beats the guess on every fold, and one feature has 80% or more of the SHAP contributions | `diagnostics.py` |
+| `conflicting_labels` | more than 1% of rows have identical features but different labels (regression: targets more than 1 standard deviation apart) | `diagnostics.py` |
+| `constant_columns` | a feature has a single value | `diagnostics.py` |
+| `duplicate_rows` | more than 1% of rows repeat another row in every column, target included | `diagnostics.py` |
+| `id_like_columns` | a feature without decimals is distinct on 95% or more of rows | `diagnostics.py` |
+| `excluded_features` | the model uses a feature listed in `constraints.exclude` | `diagnostics.py` |
 | `split_columns` | the model uses the time or group column as a feature | `lens.py` |
 | `test_set`, shared groups | your `X_test` has a group that is also in `X_train` | `lens.py` |
 | `test_set`, time order | your `X_test` starts before `X_train` ends | `lens.py` |
@@ -45,4 +53,9 @@ number of folds and the test shares are all in `src/boostlens/config.py`. Overri
 
 ## Questions
 
-Only `split_columns` asks one so far: "Will 'column' carry any meaning for the rows you predict on?"
+| Check | Question |
+|---|---|
+| `leakage` | Is 'feature' already known at the moment you make a prediction? (whole model: "Are 'a', 'b', 'c' all known...") |
+| `split_columns` | Will 'column' carry any meaning for the rows you predict on? |
+
+The leakage checks always use AUC or R², whatever metric you chose.

@@ -1,10 +1,11 @@
 """Every check: fires on data with the problem planted, stays quiet on a healthy model."""
 
+import pandas as pd
 import pytest
 from conftest import FEATURES, make_machines
 from xgboost import XGBClassifier, XGBRegressor
 
-from boostlens import BoostLens, Context, Settings
+from boostlens import BoostLens, Constraints, Context, Settings
 
 HEALTHY = {"n_estimators": 60, "max_depth": 2, "learning_rate": 0.1}
 CONTEXTS = {
@@ -86,3 +87,85 @@ def test_settings_come_from_the_environment(monkeypatch):
 def test_bad_settings_are_rejected(values):
     with pytest.raises(ValueError):
         Settings(**values)
+
+
+def diagnose_data(change, *, regression=False, context=None):
+    """Diagnose a healthy model on data that `change` has tampered with."""
+    X, y = make_machines()
+    if regression:
+        y = X.temperature + X.vibration + make_machines(seed=100)[0].load
+    X, y = change(X, y)
+    features = [c for c in X.columns if c not in ("timestamp", "machine_id")]
+    estimator = XGBRegressor if regression else XGBClassifier
+    model = estimator(**HEALTHY).fit(X[features], y)
+    metric = "neg_root_mean_squared_error" if regression else "roc_auc"
+    return BoostLens(model, X, y, metric, context=context).diagnose()
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_a_feature_that_knows_the_answer_is_questioned(regression):
+    report = diagnose_data(lambda X, y: (X.assign(repair_code=y), y), regression=regression)
+    assert any("'repair_code'" in question for question in report.questions)
+
+
+def test_features_that_only_leak_together_are_questioned():
+    def two_flags(X, y):
+        first_half = X.index % 2 == 0
+        return X.assign(flag_a=y * first_half, flag_b=y * ~first_half), y
+
+    report = diagnose_data(two_flags)
+    finding = next(f for f in report.findings if f.check == "leakage")
+    assert "almost perfect" in finding.message
+    assert {"flag_a", "flag_b"} <= set(finding.evidence["top_features"])
+
+
+def test_a_dominant_feature_is_questioned():
+    def dominant(X, y):
+        noise = make_machines(seed=5)[0].load
+        return X, (3 * X.temperature + noise > 1.5).astype(int)
+
+    finding = next(f for f in diagnose_data(dominant).findings if f.check == "leakage")
+    assert finding.evidence["feature"] == "temperature"
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_conflicting_labels_are_found(regression):
+    def rounded(X, y):
+        return X.assign(**{name: X[name].round() for name in FEATURES}), y
+
+    assert "conflicting_labels" in found(diagnose_data(rounded, regression=regression))
+
+
+def test_constant_column_is_found():
+    report = diagnose_data(lambda X, y: (X.assign(site=1), y))
+    assert found(report) == {"constant_columns"}
+
+
+def test_duplicate_rows_are_found():
+    def repeated(X, y):
+        rows = [*range(len(X)), *range(100)]
+        return X.iloc[rows].reset_index(drop=True), y.iloc[rows].reset_index(drop=True)
+
+    assert "duplicate_rows" in found(diagnose_data(repeated))
+
+
+def test_id_like_column_is_found():
+    report = diagnose_data(lambda X, y: (X.assign(serial=range(len(X))), y))
+    assert "id_like_columns" in found(report)
+
+
+def test_excluded_feature_in_use_is_found():
+    context = Context(constraints=Constraints(exclude=["load"]))
+    assert "excluded_features" in found(diagnose_data(lambda X, y: (X, y), context=context))
+
+
+def test_categorical_features_and_missing_values_are_handled():
+    def mixed(X, y):
+        X = X.assign(shift=pd.Categorical(X.machine_id.str[-1]))
+        X.loc[::7, "load"] = None
+        return X, y
+
+    X, y = mixed(*make_machines())
+    features = [*FEATURES, "shift"]
+    model = XGBClassifier(**HEALTHY, enable_categorical=True).fit(X[features], y)
+    BoostLens(model, X, y, "roc_auc").diagnose()

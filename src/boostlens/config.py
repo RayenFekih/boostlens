@@ -27,6 +27,19 @@ class Settings(BaseSettings):
     rounds: float = Field(0.005, ge=0)  # boosting rounds: score lost after the peak, or gained late
     rounds_relative: float = Field(0.02, ge=0)
 
+    # Leakage: how good is too good. AUC for classifiers, R² for regressors, whatever the metric.
+    leak_feature_auc: float = Field(0.98, ge=0.5, le=1)  # one feature on its own
+    leak_feature_r2: float = Field(0.95, ge=0, le=1)
+    leak_model_auc: float = Field(0.99, ge=0.5, le=1)  # the whole model
+    leak_model_r2: float = Field(0.98, ge=0, le=1)
+    dominance_share: float = Field(0.8, gt=0, le=1)  # one feature's part of all contributions
+
+    # Data
+    duplicate_share: float = Field(0.01, ge=0, le=1)  # rows that repeat another row
+    conflict_share: float = Field(0.01, ge=0, le=1)  # same features, different target
+    conflict_spread: float = Field(1.0, ge=0)  # regression: target range, in standard deviations
+    id_unique_share: float = Field(0.95, gt=0, le=1)  # distinct values in a non-decimal column
+
     curve_points: int = Field(25, ge=5)  # how many boosting rounds are scored along the way
     small_refit_share: float = Field(0.5, ge=0, le=1)  # warn when folds train on less than this
 

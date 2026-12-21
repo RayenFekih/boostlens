@@ -6,8 +6,10 @@ tests them, and shows proof. It is not just another auto-tuner.
 
 ## Status
 Stage 1 in progress. Done: 1a (inputs, splits, report, CI), 1b (overfitting, underfitting,
-boosting rounds). Next: 1c (leakage, conflicting labels, data basics), 1d (imbalance, shift),
+boosting rounds), 1c (leakage, conflicting labels, data basics). Next: 1d (imbalance, shift),
 1e (public datasets, thresholds).
+
+Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
 ## Layout
 `src/boostlens/`, with each module created in its stage (no empty stubs):

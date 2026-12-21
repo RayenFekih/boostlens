@@ -15,8 +15,8 @@ import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier, DummyRegressor
-from sklearn.metrics import get_scorer
-from xgboost import XGBModel
+from sklearn.metrics import get_scorer, r2_score, roc_auc_score
+from xgboost import DMatrix, XGBClassifier, XGBModel, XGBRegressor
 
 from boostlens.config import Settings
 from boostlens.report import Finding
@@ -24,8 +24,19 @@ from boostlens.report import Finding
 
 @dataclass(frozen=True)
 class Evidence:
-    """Per fold results. Arrays have one entry per fold; `curve` is (folds, rounds scored)."""
+    """The development rows and what the fold models did with them.
 
+    Score arrays have one entry per fold; `curve` is (folds, rounds scored).
+    """
+
+    data: pd.DataFrame  # every column given, including time and group
+    y: np.ndarray
+    features: list[str]
+    excluded: list[str]  # features the user said must not be used
+    classifier: bool
+    strength: float  # AUC or R² of the whole model in validation
+    alone: dict[str, float]  # AUC or R² of each feature on its own
+    contribution: dict[str, float]  # each feature's share of the validation predictions
     metric: str
     train: np.ndarray
     validation: np.ndarray
@@ -55,13 +66,16 @@ class Evidence:
 
 def collect(
     model: XGBModel,
-    X: pd.DataFrame,
+    data: pd.DataFrame,
+    features: list[str],
+    excluded: list[str],
     y: np.ndarray,
     folds: list[tuple[np.ndarray, np.ndarray]],
     metric: str,
     classifier: bool,
     settings: Settings,
 ) -> Evidence:
+    X = data[features]
     template, fixed_rounds = _refit_template(model)
     scorer = get_scorer(metric)
     dummy = DummyClassifier(strategy="prior") if classifier else DummyRegressor()
@@ -83,6 +97,14 @@ def collect(
         for m, X_val, y_val in fitted
     ]
     return Evidence(
+        data=data,
+        y=y,
+        features=features,
+        excluded=excluded,
+        classifier=classifier,
+        strength=float(np.mean([_strength(m, a, b, classifier) for m, a, b in fitted])),
+        alone={name: _alone(model, X[[name]], y, folds, classifier) for name in features},
+        contribution=_contributions(model, fitted, features),
         metric=metric,
         train=np.array(train_scores),
         validation=np.array(validation_scores),
@@ -109,6 +131,40 @@ def _first_rounds(model: XGBModel, template: XGBModel, rounds: int) -> XGBModel:
     cut = clone(template)
     cut.load_model(model.get_booster()[: int(rounds)].save_raw())
     return cut
+
+
+def _strength(model: XGBModel, X: pd.DataFrame, y: np.ndarray, classifier: bool) -> float:
+    """AUC or R²: unlike the user's metric, both say how close to perfect a model is."""
+    if classifier:
+        return roc_auc_score(y, model.predict_proba(X)[:, 1])
+    return r2_score(y, model.predict(X))
+
+
+def _alone(model: XGBModel, column: pd.DataFrame, y, folds, classifier: bool) -> float:
+    """How well a small model predicts the target from this one feature."""
+    small = (XGBClassifier if classifier else XGBRegressor)(
+        n_estimators=30,
+        max_depth=3,
+        enable_categorical=model.enable_categorical,
+        missing=model.missing,
+        n_jobs=model.n_jobs,
+    )
+    scores = []
+    for train, validation in folds:
+        small.fit(column.iloc[train], y[train])
+        scores.append(_strength(small, column.iloc[validation], y[validation], classifier))
+    return float(np.mean(scores))
+
+
+def _contributions(model: XGBModel, fitted, features: list[str]) -> dict[str, float]:
+    """Each feature's share of the mean absolute SHAP value, over all validation rows."""
+    total = np.zeros(len(features))
+    for fold_model, X, _ in fitted:
+        matrix = DMatrix(X, enable_categorical=model.enable_categorical, missing=model.missing)
+        values = fold_model.get_booster().predict(matrix, pred_contribs=True)
+        total += np.abs(values[:, :-1]).sum(axis=0)  # the last column is the bias
+    share = total / total.sum() if total.sum() else total
+    return dict(zip(features, share.tolist(), strict=True))
 
 
 def overfitting(e: Evidence) -> list[Finding]:
@@ -196,4 +252,145 @@ def boosting_rounds(e: Evidence) -> list[Finding]:
     ]
 
 
-CHECKS: list[Callable[[Evidence], list[Finding]]] = [overfitting, underfitting, boosting_rounds]
+def leakage(e: Evidence) -> list[Finding]:
+    """Results that are too good usually mean a feature already knows the answer."""
+    kind = "AUC" if e.classifier else "R²"
+    alone_limit = e.settings.leak_feature_auc if e.classifier else e.settings.leak_feature_r2
+    model_limit = e.settings.leak_model_auc if e.classifier else e.settings.leak_model_r2
+    findings = [
+        Finding(
+            check="leakage",
+            severity="problem",
+            message=f"'{name}' predicts the target almost perfectly on its own "
+            f"({kind} {score:.3f}).",
+            evidence={"feature": name, "score": score},
+            question=f"Is '{name}' already known at the moment you make a prediction?",
+        )
+        for name, score in e.alone.items()
+        if score >= alone_limit
+    ]
+    if findings:
+        return findings
+
+    ranked = sorted(e.contribution, key=e.contribution.get, reverse=True)
+    if e.strength >= model_limit:
+        top = ", ".join(f"'{name}'" for name in ranked[:3])
+        return [
+            Finding(
+                check="leakage",
+                severity="warning",
+                message=f"The model is almost perfect in validation ({kind} {e.strength:.3f}), "
+                f"which is rare on real data. It relies mostly on {top}.",
+                evidence={"score": e.strength, "top_features": ranked[:3]},
+                question=f"Are {top} all known at the moment you make a prediction?",
+            )
+        ]
+    first = ranked[0]
+    skilful = (e.validation > e.baseline).all()  # a dominant feature of a useless model is noise
+    if len(ranked) > 1 and skilful and e.contribution[first] >= e.settings.dominance_share:
+        return [
+            Finding(
+                check="leakage",
+                severity="warning",
+                message=f"'{first}' alone makes up {e.contribution[first]:.0%} of what the model "
+                "uses to predict.",
+                evidence={"feature": first, "share": e.contribution[first]},
+                question=f"Is '{first}' already known at the moment you make a prediction?",
+            )
+        ]
+    return []
+
+
+def conflicting_labels(e: Evidence) -> list[Finding]:
+    rows = e.data[e.features].assign(_target=e.y)
+    target = rows.groupby(e.features, dropna=False, observed=True, sort=False)["_target"]
+    spread = target.transform("max") - target.transform("min")
+    limit = 0 if e.classifier else e.settings.conflict_spread * float(np.std(e.y))
+    share = float((spread > limit).mean())
+    if share <= e.settings.conflict_share:
+        return []
+    differ = "different labels" if e.classifier else "very different targets"
+    return [
+        Finding(
+            check="conflicting_labels",
+            severity="warning",
+            message=f"{share:.1%} of rows have identical features but {differ}, so no model can "
+            "get them all right. A feature that tells them apart may be missing.",
+            evidence={"share": share},
+        )
+    ]
+
+
+def constant_columns(e: Evidence) -> list[Finding]:
+    constant = [name for name in e.features if e.data[name].nunique(dropna=False) <= 1]
+    if not constant:
+        return []
+    return [
+        Finding(
+            check="constant_columns",
+            severity="info",
+            message=f"These features have a single value and add nothing: {', '.join(constant)}.",
+            evidence={"features": constant},
+        )
+    ]
+
+
+def duplicate_rows(e: Evidence) -> list[Finding]:
+    share = float(e.data.assign(_target=e.y).duplicated().mean())
+    if share <= e.settings.duplicate_share:
+        return []
+    return [
+        Finding(
+            check="duplicate_rows",
+            severity="warning",
+            message=f"{share:.1%} of rows repeat another row exactly. Copies on both sides of a "
+            "split make validation look better than it is.",
+            evidence={"share": share},
+        )
+    ]
+
+
+def id_like_columns(e: Evidence) -> list[Finding]:
+    findings = []
+    for name in e.features:
+        column = e.data[name]
+        if pd.api.types.is_float_dtype(column) and not (column.dropna() % 1 == 0).all():
+            continue  # measurements are naturally all different
+        share = column.nunique() / len(column)
+        if share >= e.settings.id_unique_share:
+            findings.append(
+                Finding(
+                    check="id_like_columns",
+                    severity="warning",
+                    message=f"'{name}' is different on almost every row ({share:.0%}), like an "
+                    "identifier. The model can memorise it, and new rows bring new values.",
+                    evidence={"feature": name, "unique_share": share},
+                )
+            )
+    return findings
+
+
+def excluded_features(e: Evidence) -> list[Finding]:
+    return [
+        Finding(
+            check="excluded_features",
+            severity="problem",
+            message=f"The model uses '{name}', which your constraints exclude.",
+            evidence={"feature": name},
+        )
+        for name in e.excluded
+        if name in e.features
+    ]
+
+
+CHECKS: list[Callable[[Evidence], list[Finding]]] = [
+    overfitting,
+    underfitting,
+    boosting_rounds,
+    leakage,
+    conflicting_labels,
+    constant_columns,
+    duplicate_rows,
+    id_like_columns,
+    excluded_features,
+]

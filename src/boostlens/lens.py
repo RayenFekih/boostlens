@@ -122,7 +122,9 @@ class BoostLens:
         """Read-only. Never touches the test set."""
         evidence = collect(
             self.model,
-            self._X[self.features],
+            self._X,
+            self.features,
+            list(self.context.constraints.exclude),
             self._y,
             self._folds,
             self.metric,
