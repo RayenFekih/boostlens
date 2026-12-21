@@ -5,7 +5,9 @@
 tests them, and shows proof. It is not just another auto-tuner.
 
 ## Status
-Package skeleton only. Next: plan stage 1, `diagnose()`.
+Stage 1 in progress. Done: 1a (inputs, splits, report, CI). Next: 1b (overfitting, underfitting,
+boosting rounds), then 1c (leakage, conflicting labels, data basics), 1d (imbalance, shift),
+1e (public datasets, thresholds).
 
 ## Layout
 `src/boostlens/`, with each module created in its stage (no empty stubs):
@@ -17,6 +19,9 @@ Package skeleton only. Next: plan stage 1, `diagnose()`.
 - Python `>=3.11`, develop on 3.12
 - Version 1 takes `XGBClassifier` / `XGBRegressor` and pandas input
 - Test set: optional `X_test`/`y_test`; if omitted, set aside 20% of `X_train`
+- Time and group together: validation and test hold the later rows of some groups, training the
+  earlier rows of the other groups; other rows are unused
+- A problem is flagged when it exceeds CV noise and a minimum size (overridable)
 - The given model has seen `X_train`: CV diagnostics refit clones, and the user's model is not
   scored on a test set split from `X_train`
 - SHAP values come from XGBoost's `pred_contribs`, without the `shap` package
@@ -28,9 +33,9 @@ from boostlens import BoostLens, Context
 lens = BoostLens(
     model, X_train, y_train, metric="average_precision",
     context=Context(  # optional
-        description="Detect fraudulent card transactions",
-        time_column="transaction_date",
-        group_column="customer_id",
+        description="Predict machine failures from sensor readings",
+        time_column="timestamp",
+        group_column="machine_id",
         priority="recall",
     ),
     llm="any-provider",
@@ -67,7 +72,9 @@ Optional `context=Context(...)`:
 - Auto: tune and drop or add features within set limits
 
 ## Design
-1. Code computes diagnostics (overfitting, leakage, imbalance, weak segments, SHAP stability).
+1. Code computes diagnostics (overfitting, underfitting, boosting rounds, leakage, imbalance,
+   train/validation shift, conflicting labels, data basics). Each check is one function, so new
+   ones are easy to add.
 2. The LLM reads a short summary and proposes actions in a fixed JSON schema.
 3. Code validates each proposal, trains and scores it.
 4. Keep a change only if it beats cross-validation noise.
@@ -95,6 +102,9 @@ Goal: a published library and a portfolio showcase. Each stage gets its own plan
 7. Extras: Streamlit demo, then MLflow logging (parent run per session, child per experiment).
    Optional extras that the core never imports
 
+Later checks: weak segments, SHAP stability, calibration and decision threshold, categorical
+features.
+
 ## Models
 - Dev: GPT-6 Luna (`gpt-6-luna`)
 - Local: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB)
@@ -105,8 +115,9 @@ Goal: a published library and a portfolio showcase. Each stage gets its own plan
 ## Evaluation
 Keep it small and free where possible; extend only when a decision needs it.
 
-- Stage 1 data: synthetic sets with planted problems, plus 2-3 public datasets (one with time and
-  group columns)
+- Stage 1 data: synthetic sets with planted problems, AI4I 2020 Predictive Maintenance,
+  Diabetes 130-US hospitals, Bike Sharing. No bank or insurance data
+- Every check is tested on planted data, where it must fire, and clean data, where it must not
 - Compare with plain Optuna and FLAML on about 5 public datasets, same compute budget
 - Compare the two LLMs on about 10 diagnosis cases: valid JSON rate, sensible suggestions, score gain
 - Tests use a fake LLM; paid runs are started by hand

@@ -1,0 +1,333 @@
+"""The public API: inputs, their validation, and how the data is split."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+from sklearn.exceptions import NotFittedError
+from sklearn.metrics import get_scorer
+from sklearn.model_selection import (
+    GroupKFold,
+    KFold,
+    StratifiedGroupKFold,
+    StratifiedKFold,
+    train_test_split,
+)
+from xgboost import XGBClassifier, XGBRegressor
+
+from boostlens.report import Finding, Report
+
+N_FOLDS = 5
+TEST_SHARE = 0.2  # rows (random), groups (grouped) or latest rows (time)
+COMBINED_TEST_SHARE = 0.3  # with time and group: this share of groups, in this share of latest rows
+MIN_VALIDATION_ROWS = 10
+
+Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out rows)
+
+
+@dataclass(frozen=True)
+class Constraints:
+    keep: Sequence[str] = ()  # features that must not be dropped
+    exclude: Sequence[str] = ()  # features that must not be used
+
+
+@dataclass(frozen=True)
+class Context:
+    description: str | None = None
+    time_column: str | None = None
+    group_column: str | None = None
+    feature_descriptions: dict[str, str] = field(default_factory=dict)
+    priority: str | None = None
+    constraints: Constraints = field(default_factory=Constraints)
+
+
+class BoostLens:
+    """Diagnose a fitted XGBoost model.
+
+    `X_train` may hold the time and group columns even if the model does not use them.
+    Without `X_test`/`y_test`, part of the training data is set aside as a locked test set.
+    """
+
+    def __init__(
+        self,
+        model: XGBClassifier | XGBRegressor,
+        X_train: pd.DataFrame,
+        y_train: pd.Series | np.ndarray,
+        metric: str,
+        *,
+        X_test: pd.DataFrame | None = None,
+        y_test: pd.Series | np.ndarray | None = None,
+        context: Context | None = None,
+        random_state: int = 0,
+    ):
+        self.context = context or Context()
+        self.model = model
+        self.metric = metric
+        self.random_state = random_state
+        self.classifier = _check_model(model)
+        _check_metric(metric, self.classifier)
+        y = _check_data(X_train, y_train, "train")
+        self.features = [str(name) for name in model.feature_names_in_]
+        _check_columns(X_train, self.features, self.context)
+        if self.classifier and set(np.unique(y)) != set(model.classes_):
+            raise ValueError("y_train must contain both of the classes the model was trained on.")
+        if (X_test is None) != (y_test is None):
+            raise ValueError("Pass both X_test and y_test, or neither.")
+
+        time = _time_values(X_train, self.context.time_column)
+        groups = _group_codes(X_train, self.context.group_column)
+        self._findings = self._split_column_findings()
+        self._assumptions = []
+        if time is None:
+            self._assumptions.append("No time column given, so I used random folds.")
+        if groups is None:
+            self._assumptions.append("No group column given, so I assumed rows are independent.")
+
+        if X_test is None:
+            dev, test = _split_test(y, time, groups, self.classifier, random_state)
+            self._X_test, self._y_test = X_train.iloc[test], y[test]
+            unused = len(y) - len(dev) - len(test)
+            self._assumptions.append(
+                f"No test set given, so I locked away {len(test)} of {len(y)} rows as one. "
+                "Your model was trained on them, so it is not scored on them."
+            )
+            if unused:
+                self._assumptions.append(
+                    f"Respecting time and groups leaves {unused} rows out of training and test."
+                )
+        else:
+            self._y_test = _check_data(X_test, y_test, "test")
+            self._X_test = X_test
+            dev = np.arange(len(y))
+            self._findings += self._test_set_findings(X_train, X_test)
+
+        self._X, self._y = X_train.iloc[dev], y[dev]
+        self._folds = _make_folds(
+            self._y,
+            None if time is None else time[dev],
+            None if groups is None else groups[dev],
+            self.classifier,
+            random_state,
+        )
+        if time is not None and groups is not None:
+            train_rows, held_out = np.mean([(len(a), len(b)) for a, b in self._folds], axis=0)
+            self._assumptions.append(
+                f"Each validation fold trains on about {train_rows:.0f} and validates on about "
+                f"{held_out:.0f} of the {len(dev)} remaining rows."
+            )
+
+    def diagnose(self) -> Report:
+        """Read-only. Never touches the test set."""
+        return Report(findings=list(self._findings), assumptions=list(self._assumptions))
+
+    def _split_column_findings(self) -> list[Finding]:
+        columns = [self.context.time_column, self.context.group_column]
+        return [
+            Finding(
+                check="split_columns",
+                severity="warning",
+                message=f"The model uses '{column}' as a feature, but it also defines the split, "
+                "so its values in validation rows were never seen in training.",
+                question=f"Will '{column}' carry any meaning for the rows you predict on?",
+            )
+            for column in columns
+            if column in self.features
+        ]
+
+    def _test_set_findings(self, X_train: pd.DataFrame, X_test: pd.DataFrame) -> list[Finding]:
+        """Check a user-given test set against the split rules, using only those columns."""
+        time_column, group_column = self.context.time_column, self.context.group_column
+        missing = [c for c in [*self.features, time_column, group_column] if c and c not in X_test]
+        if missing:
+            raise ValueError(f"X_test is missing columns: {missing}")
+        findings = []
+        if group_column:
+            shared = X_test[group_column].isin(X_train[group_column]).mean()
+            if shared:
+                findings.append(
+                    Finding(
+                        check="test_set",
+                        severity="warning",
+                        message=f"{shared:.0%} of test rows belong to a '{group_column}' that is "
+                        "also in the training data.",
+                        evidence={"shared_row_share": float(shared)},
+                    )
+                )
+        if time_column:
+            test_start = _time_values(X_test, time_column).min()
+            if test_start < _time_values(X_train, time_column).max():
+                findings.append(
+                    Finding(
+                        check="test_set",
+                        severity="warning",
+                        message=f"The test set starts before the training data ends "
+                        f"(by '{time_column}').",
+                    )
+                )
+        return findings
+
+
+def _check_model(model) -> bool:
+    """Return True for a binary classifier, False for a regressor."""
+    if not isinstance(model, XGBClassifier | XGBRegressor):
+        raise TypeError("model must be an XGBClassifier or XGBRegressor.")
+    try:
+        model.get_booster()
+    except NotFittedError:
+        raise ValueError("model must already be fitted.") from None
+    if not hasattr(model, "feature_names_in_"):
+        raise ValueError("model must be fitted on a pandas DataFrame, so features have names.")
+    if isinstance(model, XGBClassifier):
+        if model.n_classes_ != 2:
+            raise ValueError("Only binary classification is supported so far.")
+        return True
+    return False
+
+
+def _check_metric(metric: str, classifier: bool) -> None:
+    get_scorer(metric)  # raises ValueError for an unknown name
+    regression = metric in {"r2", "explained_variance", "d2_absolute_error_score"} or (
+        metric.startswith("neg_") and metric.endswith(("_error", "_deviance"))
+    )
+    classification = metric in {
+        "accuracy",
+        "balanced_accuracy",
+        "roc_auc",
+        "average_precision",
+        "neg_log_loss",
+        "neg_brier_score",
+        "matthews_corrcoef",
+    } or metric.startswith(("f1", "precision", "recall", "jaccard"))
+    if not (classification if classifier else regression):
+        task = "binary classification" if classifier else "regression"
+        raise ValueError(f"metric '{metric}' is not supported for {task}.")
+
+
+def _check_data(X: pd.DataFrame, y, name: str) -> np.ndarray:
+    if not isinstance(X, pd.DataFrame):
+        raise TypeError(f"X_{name} must be a pandas DataFrame.")
+    if isinstance(y, pd.Series) and not y.index.equals(X.index):
+        raise ValueError(f"X_{name} and y_{name} have different indexes.")
+    values = np.asarray(y)
+    if values.ndim != 1 or len(values) != len(X):
+        raise ValueError(f"y_{name} must have one value per row of X_{name}.")
+    if pd.isna(values).any():
+        raise ValueError(f"y_{name} has missing values.")
+    return values
+
+
+def _check_columns(X: pd.DataFrame, features: list[str], context: Context) -> None:
+    named = [
+        *features,
+        *context.feature_descriptions,
+        *context.constraints.keep,
+        *context.constraints.exclude,
+        *(c for c in (context.time_column, context.group_column) if c),
+    ]
+    missing = sorted(set(named) - set(X.columns))
+    if missing:
+        raise ValueError(f"Columns not found in X_train: {missing}")
+    both = sorted(set(context.constraints.keep) & set(context.constraints.exclude))
+    if both:
+        raise ValueError(f"Constraints both keep and exclude: {both}")
+
+
+def _time_values(X: pd.DataFrame, column: str | None) -> np.ndarray | None:
+    if column is None:
+        return None
+    series = X[column]
+    if series.isna().any():
+        raise ValueError(f"Time column '{column}' has missing values.")
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return series.astype("int64").to_numpy()
+    if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
+        return series.to_numpy()
+    raise TypeError(f"Time column '{column}' must be datetime or numeric (see pd.to_datetime).")
+
+
+def _group_codes(X: pd.DataFrame, column: str | None) -> np.ndarray | None:
+    if column is None:
+        return None
+    if X[column].isna().any():
+        raise ValueError(f"Group column '{column}' has missing values.")
+    return pd.factorize(X[column])[0]
+
+
+def _split_test(y, time, groups, classifier: bool, seed: int) -> Split:
+    """Set aside the test rows. Returns (development rows, test rows)."""
+    rows = np.arange(len(y))
+    if time is not None and groups is not None:
+        cutoff = _time_cutoff(time, COMBINED_TEST_SHARE)
+        shuffled = np.random.default_rng(seed).permutation(np.unique(groups))
+        held_out = np.isin(groups, shuffled[: round(COMBINED_TEST_SHARE * len(shuffled))])
+        dev = rows[(time < cutoff) & ~held_out]
+        test = rows[(time >= cutoff) & held_out]
+    elif time is not None:
+        cutoff = _time_cutoff(time, TEST_SHARE)
+        dev, test = rows[time < cutoff], rows[time >= cutoff]
+    elif groups is not None:
+        dev, test = _group_folds(y, groups, classifier, seed)[0]
+    else:
+        dev, test = train_test_split(
+            rows, test_size=TEST_SHARE, random_state=seed, stratify=y if classifier else None
+        )
+    _check_splits([(dev, test)], y, classifier)
+    return dev, test
+
+
+def _make_folds(y, time, groups, classifier: bool, seed: int) -> list[Split]:
+    rows = np.arange(len(y))
+    if time is not None and groups is not None:
+        # One time cut for every fold; each group is validated exactly once.
+        cutoff = _time_cutoff(time, COMBINED_TEST_SHARE)
+        shuffled = np.random.default_rng(seed).permutation(np.unique(groups))
+        if len(shuffled) < N_FOLDS:
+            raise ValueError(f"Need at least {N_FOLDS} groups for validation, got {len(shuffled)}.")
+        folds = []
+        for part in np.array_split(shuffled, N_FOLDS):
+            held_out = np.isin(groups, part)
+            folds.append(
+                (rows[(time < cutoff) & ~held_out], rows[(time >= cutoff) & held_out]),
+            )
+    elif time is not None:
+        # Expanding window: train on everything before each of the last N_FOLDS blocks.
+        ordered = np.sort(time)
+        edges = [ordered[len(y) * k // (N_FOLDS + 1)] for k in range(1, N_FOLDS + 1)]
+        ends = [*edges[1:], None]
+        folds = [
+            (rows[time < start], rows[(time >= start) & (True if end is None else time < end)])
+            for start, end in zip(edges, ends, strict=True)
+        ]
+    elif groups is not None:
+        folds = _group_folds(y, groups, classifier, seed)
+    else:
+        splitter = StratifiedKFold if classifier else KFold
+        folds = list(splitter(N_FOLDS, shuffle=True, random_state=seed).split(rows, y))
+    _check_splits(folds, y, classifier)
+    return folds
+
+
+def _group_folds(y, groups, classifier: bool, seed: int) -> list[Split]:
+    n_groups = len(np.unique(groups))
+    if n_groups < N_FOLDS:
+        raise ValueError(f"Need at least {N_FOLDS} groups, got {n_groups}.")
+    splitter = StratifiedGroupKFold if classifier else GroupKFold
+    return list(splitter(N_FOLDS, shuffle=True, random_state=seed).split(y, y, groups))
+
+
+def _time_cutoff(time: np.ndarray, share: float):
+    """The time at which the latest `share` of rows starts. Equal times stay on one side."""
+    return np.sort(time)[int(len(time) * (1 - share))]
+
+
+def _check_splits(splits: list[Split], y: np.ndarray, classifier: bool) -> None:
+    for train, held_out in splits:
+        too_small = len(train) == 0 or len(held_out) < MIN_VALIDATION_ROWS
+        one_class = classifier and (len(np.unique(y[train])) < 2 or len(np.unique(y[held_out])) < 2)
+        if too_small or one_class:
+            raise ValueError(
+                f"Cannot split the data: one split has {len(train)} training and {len(held_out)} "
+                f"held-out rows{' with only one class' if one_class else ''}. This happens with "
+                "too little data, too few groups, repeated timestamps or a very rare class."
+            )

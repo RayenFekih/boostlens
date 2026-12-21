@@ -3,22 +3,26 @@
 A Python library that diagnoses why an XGBoost model underperforms, suggests fixes, tests them and
 shows proof.
 
-**Status:** early development. The package is a skeleton; none of the API below works yet.
+**Status:** early development. `BoostLens(...)` validates inputs and splits the data, and
+`diagnose()` reports its assumptions. No checks are built yet, and neither is anything after
+`diagnose()`.
 
 ## Proposed API
 
 ```python
 from boostlens import BoostLens, Context
 
+# model: a fitted XGBClassifier or XGBRegressor
+
 lens = BoostLens(
     model, X_train, y_train, metric="average_precision",
     context=Context(  # optional
-        description="Detect fraudulent card transactions",
-        time_column="transaction_date",
-        group_column="customer_id",
+        description="Predict machine failures from sensor readings",
+        time_column="timestamp",
+        group_column="machine_id",
         priority="recall",
     ),
-    llm="any-provider",
+    llm="any-provider",  # not accepted yet (stage 2)
 )
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
