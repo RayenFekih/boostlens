@@ -18,25 +18,8 @@ from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.metrics import get_scorer
 from xgboost import XGBModel
 
+from boostlens.config import Settings
 from boostlens.report import Finding
-
-CURVE_POINTS = 25  # how many boosting rounds are scored along the way
-
-
-@dataclass(frozen=True)
-class Thresholds:
-    """A problem is reported when it exceeds both the fold-to-fold noise and a minimum size.
-
-    The `_relative` sizes apply to `neg_*` metrics (errors and losses), whose scale depends on the
-    data. The others apply to scores such as AUC or R².
-    """
-
-    noise_multiplier: float = 1.0  # times the standard deviation across folds
-    gap: float = 0.07  # overfitting: train minus validation
-    gap_relative: float = 0.25  # the same, as a share of the validation error
-    skill: float = 0.2  # underfitting: share of the way from a no-feature guess to perfect
-    rounds: float = 0.005  # boosting rounds: score lost after the peak, or still being gained
-    rounds_relative: float = 0.02
 
 
 @dataclass(frozen=True)
@@ -50,7 +33,7 @@ class Evidence:
     rounds: np.ndarray  # the boosting rounds scored in `curve`
     curve: np.ndarray  # validation score after that many rounds
     fixed_rounds: int | None  # set when early stopping was replaced by this round count
-    thresholds: Thresholds
+    settings: Settings
 
     @property
     def is_error(self) -> bool:
@@ -66,7 +49,7 @@ class Evidence:
 
     def is_large(self, values: np.ndarray, minimum: float) -> bool:
         """Is the mean of per fold `values` above both the minimum and the noise?"""
-        noise = self.thresholds.noise_multiplier * values.std(ddof=1)
+        noise = self.settings.noise_multiplier * values.std(ddof=1)
         return bool(values.mean() > max(minimum, noise))
 
 
@@ -77,7 +60,7 @@ def collect(
     folds: list[tuple[np.ndarray, np.ndarray]],
     metric: str,
     classifier: bool,
-    thresholds: Thresholds,
+    settings: Settings,
 ) -> Evidence:
     template, fixed_rounds = _refit_template(model)
     scorer = get_scorer(metric)
@@ -94,7 +77,7 @@ def collect(
             baselines.append(scorer(guess, X.iloc[validation], y[validation]))
 
     total = min(m.get_booster().num_boosted_rounds() for m, _, _ in fitted)
-    rounds = np.unique(np.linspace(1, total, min(total, CURVE_POINTS)).round().astype(int))
+    rounds = np.unique(np.linspace(1, total, min(total, settings.curve_points)).round().astype(int))
     curve = [
         [scorer(_first_rounds(m, template, k), X_val, y_val) for k in rounds]
         for m, X_val, y_val in fitted
@@ -107,7 +90,7 @@ def collect(
         rounds=rounds,
         curve=np.array(curve),
         fixed_rounds=fixed_rounds,
-        thresholds=thresholds,
+        settings=settings,
     )
 
 
@@ -131,9 +114,9 @@ def _first_rounds(model: XGBModel, template: XGBModel, rounds: int) -> XGBModel:
 def overfitting(e: Evidence) -> list[Finding]:
     gap = e.train - e.validation
     if e.is_error:
-        minimum = e.thresholds.gap_relative * abs(e.validation.mean())
+        minimum = e.settings.gap_relative * abs(e.validation.mean())
     else:
-        minimum = e.thresholds.gap
+        minimum = e.settings.gap
     if not e.is_large(gap, minimum):
         return []
     return [
@@ -159,7 +142,7 @@ def underfitting(e: Evidence) -> list[Finding]:
     if (possible <= 0).any():
         return []
     skill = (e.train - e.baseline) / possible
-    if not e.is_large(e.thresholds.skill - skill, 0.0):
+    if not e.is_large(e.settings.skill - skill, 0.0):
         return []
     return [
         Finding(
@@ -183,9 +166,9 @@ def boosting_rounds(e: Evidence) -> list[Finding]:
     if len(e.rounds) < 5:
         return []
     if e.is_error:
-        minimum = e.thresholds.rounds_relative * abs(e.validation.mean())
+        minimum = e.settings.rounds_relative * abs(e.validation.mean())
     else:
-        minimum = e.thresholds.rounds
+        minimum = e.settings.rounds
     mean = e.curve.mean(axis=0)
     best = int(mean.argmax())
     late = int(np.searchsorted(e.rounds, 0.8 * total))  # start of the last fifth

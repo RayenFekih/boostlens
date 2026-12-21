@@ -18,6 +18,7 @@ decides whether it appears, and the numbers are filled in.
 | Always: a fitted model does not say which weights it was trained with | I don't know whether the model was trained with sample_weight, so refits use none. | `lens.py` |
 | Folds train on less than half of the rows you passed (on average) | Refits train on about N rows, fewer than the M you passed, so the train/validation gap can look larger than your model's. | `lens.py` |
 | The model has a `best_iteration` (it used early stopping) | The model used early stopping, so refits train exactly N rounds. | `lens.py` |
+| Any setting differs from its default | Settings changed from their defaults: name=value. | `lens.py` |
 
 If `time_column` is set but `group_column` is not (or the reverse), only the missing one is stated.
 
@@ -38,8 +39,9 @@ Terms:
 | `test_set`, shared groups | your `X_test` has a group that is also in `X_train` | `lens.py` |
 | `test_set`, time order | your `X_test` starts before `X_train` ends | `lens.py` |
 
-The numbers 0.07, 25%, 0.2, 0.005 and 2% are the defaults of `Thresholds` and can be overridden.
-They were tuned on synthetic data only.
+The numbers 0.07, 25%, 0.2, 0.005 and 2% are defaults, tuned on synthetic data only. They, the
+number of folds and the test shares are all in `src/boostlens/config.py`. Override them with
+`Settings(...)` or `BOOSTLENS_*` environment variables.
 
 ## Questions
 

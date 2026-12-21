@@ -16,13 +16,9 @@ from sklearn.model_selection import (
 )
 from xgboost import XGBClassifier, XGBRegressor
 
-from boostlens.diagnostics import CHECKS, Thresholds, collect
+from boostlens.config import Settings
+from boostlens.diagnostics import CHECKS, collect
 from boostlens.report import Finding, Report
-
-N_FOLDS = 5
-TEST_SHARE = 0.2  # rows (random), groups (grouped) or latest rows (time)
-COMBINED_TEST_SHARE = 0.3  # with time and group: this share of groups, in this share of latest rows
-MIN_VALIDATION_ROWS = 10
 
 Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out rows)
 
@@ -60,11 +56,11 @@ class BoostLens:
         X_test: pd.DataFrame | None = None,
         y_test: pd.Series | np.ndarray | None = None,
         context: Context | None = None,
-        thresholds: Thresholds | None = None,
+        settings: Settings | None = None,
         random_state: int = 0,
     ):
         self.context = context or Context()
-        self.thresholds = thresholds or Thresholds()
+        self.settings = settings or Settings()
         self.model = model
         self.metric = metric
         self.random_state = random_state
@@ -88,7 +84,7 @@ class BoostLens:
             self._assumptions.append("No group column given, so I assumed rows are independent.")
 
         if X_test is None:
-            dev, test = _split_test(y, time, groups, self.classifier, random_state)
+            dev, test = _split_test(y, time, groups, self.classifier, random_state, self.settings)
             self._X_test, self._y_test = X_train.iloc[test], y[test]
             unused = len(y) - len(dev) - len(test)
             self._assumptions.append(
@@ -113,6 +109,7 @@ class BoostLens:
             None if groups is None else groups[dev],
             self.classifier,
             random_state,
+            self.settings,
         )
         if time is not None and groups is not None:
             train_rows, held_out = np.mean([(len(a), len(b)) for a, b in self._folds], axis=0)
@@ -130,14 +127,14 @@ class BoostLens:
             self._folds,
             self.metric,
             self.classifier,
-            self.thresholds,
+            self.settings,
         )
         assumptions = [
             *self._assumptions,
             "I don't know whether the model was trained with sample_weight, so refits use none.",
         ]
         refit_rows = np.mean([len(train) for train, _ in self._folds])
-        if refit_rows < 0.5 * self._rows_given:
+        if refit_rows < self.settings.small_refit_share * self._rows_given:
             assumptions.append(
                 f"Refits train on about {refit_rows:.0f} rows, fewer than the {self._rows_given} "
                 "you passed, so the train/validation gap can look larger than your model's."
@@ -147,6 +144,9 @@ class BoostLens:
                 f"The model used early stopping, so refits train exactly {evidence.fixed_rounds} "
                 "rounds."
             )
+        if changed := self.settings.changed():
+            listed = ", ".join(f"{name}={value}" for name, value in changed.items())
+            assumptions.append(f"Settings changed from their defaults: {listed}.")
         return Report(
             findings=[*self._findings, *(f for check in CHECKS for f in check(evidence))],
             assumptions=assumptions,
@@ -293,38 +293,44 @@ def _group_codes(X: pd.DataFrame, column: str | None) -> np.ndarray | None:
     return pd.factorize(X[column])[0]
 
 
-def _split_test(y, time, groups, classifier: bool, seed: int) -> Split:
+def _split_test(y, time, groups, classifier: bool, seed: int, settings: Settings) -> Split:
     """Set aside the test rows. Returns (development rows, test rows)."""
     rows = np.arange(len(y))
     if time is not None and groups is not None:
-        cutoff = _time_cutoff(time, COMBINED_TEST_SHARE)
+        share = settings.combined_test_share
+        cutoff = _time_cutoff(time, share)
         shuffled = np.random.default_rng(seed).permutation(np.unique(groups))
-        held_out = np.isin(groups, shuffled[: round(COMBINED_TEST_SHARE * len(shuffled))])
+        held_out = np.isin(groups, shuffled[: round(share * len(shuffled))])
         dev = rows[(time < cutoff) & ~held_out]
         test = rows[(time >= cutoff) & held_out]
     elif time is not None:
-        cutoff = _time_cutoff(time, TEST_SHARE)
+        cutoff = _time_cutoff(time, settings.test_share)
         dev, test = rows[time < cutoff], rows[time >= cutoff]
     elif groups is not None:
-        dev, test = _group_folds(y, groups, classifier, seed)[0]
+        # One fold of 1/test_share folds, so the share is approximate.
+        dev, test = _group_folds(y, groups, classifier, seed, round(1 / settings.test_share))[0]
     else:
         dev, test = train_test_split(
-            rows, test_size=TEST_SHARE, random_state=seed, stratify=y if classifier else None
+            rows,
+            test_size=settings.test_share,
+            random_state=seed,
+            stratify=y if classifier else None,
         )
-    _check_splits([(dev, test)], y, classifier)
+    _check_splits([(dev, test)], y, classifier, settings)
     return dev, test
 
 
-def _make_folds(y, time, groups, classifier: bool, seed: int) -> list[Split]:
+def _make_folds(y, time, groups, classifier: bool, seed: int, settings: Settings) -> list[Split]:
     rows = np.arange(len(y))
+    n_folds = settings.n_folds
     if time is not None and groups is not None:
         # One time cut for every fold; each group is validated exactly once.
-        cutoff = _time_cutoff(time, COMBINED_TEST_SHARE)
+        cutoff = _time_cutoff(time, settings.combined_test_share)
         shuffled = np.random.default_rng(seed).permutation(np.unique(groups))
-        if len(shuffled) < N_FOLDS:
-            raise ValueError(f"Need at least {N_FOLDS} groups for validation, got {len(shuffled)}.")
+        if len(shuffled) < n_folds:
+            raise ValueError(f"Need at least {n_folds} groups for validation, got {len(shuffled)}.")
         folds = []
-        for part in np.array_split(shuffled, N_FOLDS):
+        for part in np.array_split(shuffled, n_folds):
             held_out = np.isin(groups, part)
             folds.append(
                 (rows[(time < cutoff) & ~held_out], rows[(time >= cutoff) & held_out]),
@@ -333,27 +339,27 @@ def _make_folds(y, time, groups, classifier: bool, seed: int) -> list[Split]:
         # Expanding window: validate on each tenth of the later half, train on all rows before it.
         # Starting at half keeps folds close to the full size, so their scores stay comparable.
         ordered = np.sort(time)
-        edges = [ordered[len(y) * (N_FOLDS + k) // (2 * N_FOLDS)] for k in range(N_FOLDS)]
+        edges = [ordered[len(y) * (n_folds + k) // (2 * n_folds)] for k in range(n_folds)]
         ends = [*edges[1:], None]
         folds = [
             (rows[time < start], rows[(time >= start) & (True if end is None else time < end)])
             for start, end in zip(edges, ends, strict=True)
         ]
     elif groups is not None:
-        folds = _group_folds(y, groups, classifier, seed)
+        folds = _group_folds(y, groups, classifier, seed, n_folds)
     else:
         splitter = StratifiedKFold if classifier else KFold
-        folds = list(splitter(N_FOLDS, shuffle=True, random_state=seed).split(rows, y))
-    _check_splits(folds, y, classifier)
+        folds = list(splitter(n_folds, shuffle=True, random_state=seed).split(rows, y))
+    _check_splits(folds, y, classifier, settings)
     return folds
 
 
-def _group_folds(y, groups, classifier: bool, seed: int) -> list[Split]:
+def _group_folds(y, groups, classifier: bool, seed: int, n_folds: int) -> list[Split]:
     n_groups = len(np.unique(groups))
-    if n_groups < N_FOLDS:
-        raise ValueError(f"Need at least {N_FOLDS} groups, got {n_groups}.")
+    if n_groups < n_folds:
+        raise ValueError(f"Need at least {n_folds} groups, got {n_groups}.")
     splitter = StratifiedGroupKFold if classifier else GroupKFold
-    return list(splitter(N_FOLDS, shuffle=True, random_state=seed).split(y, y, groups))
+    return list(splitter(n_folds, shuffle=True, random_state=seed).split(y, y, groups))
 
 
 def _time_cutoff(time: np.ndarray, share: float):
@@ -361,9 +367,9 @@ def _time_cutoff(time: np.ndarray, share: float):
     return np.sort(time)[int(len(time) * (1 - share))]
 
 
-def _check_splits(splits: list[Split], y: np.ndarray, classifier: bool) -> None:
+def _check_splits(splits: list[Split], y: np.ndarray, classifier: bool, settings: Settings) -> None:
     for train, held_out in splits:
-        too_small = len(train) == 0 or len(held_out) < MIN_VALIDATION_ROWS
+        too_small = len(train) == 0 or len(held_out) < settings.min_validation_rows
         one_class = classifier and (len(np.unique(y[train])) < 2 or len(np.unique(y[held_out])) < 2)
         if too_small or one_class:
             raise ValueError(

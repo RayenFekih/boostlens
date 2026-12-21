@@ -4,7 +4,7 @@ import pytest
 from conftest import FEATURES, make_machines
 from xgboost import XGBClassifier, XGBRegressor
 
-from boostlens import BoostLens, Context, Thresholds
+from boostlens import BoostLens, Context, Settings
 
 HEALTHY = {"n_estimators": 60, "max_depth": 2, "learning_rate": 0.1}
 CONTEXTS = {
@@ -69,6 +69,20 @@ def test_early_stopping_is_replaced_and_stated():
     assert any("early stopping" in a for a in report.assumptions)
 
 
-def test_thresholds_can_be_overridden():
-    strict = Thresholds(noise_multiplier=0, gap=0.0)
-    assert "overfitting" in found(diagnose(HEALTHY, thresholds=strict))
+def test_settings_can_be_overridden_and_are_stated():
+    report = diagnose(HEALTHY, settings=Settings(noise_multiplier=0, gap=0.0))
+    assert "overfitting" in found(report)
+    assert any("gap=0.0" in a for a in report.assumptions)
+
+
+def test_settings_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("BOOSTLENS_GAP", "0.3")
+    monkeypatch.setenv("GAP", "0.9")  # no prefix, so ignored
+    assert Settings().changed() == {"gap": 0.3}
+    assert Settings(gap=0.1).gap == 0.1
+
+
+@pytest.mark.parametrize("values", [{"n_folds": 1}, {"gapp": 0.1}])
+def test_bad_settings_are_rejected(values):
+    with pytest.raises(ValueError):
+        Settings(**values)
