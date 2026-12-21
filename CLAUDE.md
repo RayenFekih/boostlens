@@ -1,0 +1,74 @@
+# boostlens: XGBoost model advisor
+
+## Goal
+`boostlens` is a Python library that diagnoses why an XGBoost model underperforms, suggests fixes,
+tests them, and shows proof. It is not just another auto-tuner.
+
+## Status
+Package skeleton only. Next: plan stage 1, `diagnose()`.
+
+## Layout
+`src/boostlens/`, with each module created in its stage (no empty stubs):
+`lens.py` (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
+(prompt, JSON schema, validation), `experiments.py` (apply, undo, scoring, export, auto).
+`tests/`, `benchmarks/` (evaluation), `data/` (downloaded datasets, gitignored).
+
+## Decisions
+- Python `>=3.11`, develop on 3.12
+- Version 1 takes `XGBClassifier` / `XGBRegressor` and pandas input
+- Test set: optional `X_test`/`y_test`; if omitted, set aside 20% of `X_train`
+- The given model has seen `X_train`: CV diagnostics refit clones, and the user's model is not
+  scored on a test set split from `X_train`
+- SHAP values come from XGBoost's `pred_contribs`, without the `shap` package
+
+## Proposed API (not final)
+```python
+from boostlens import BoostLens
+
+lens = BoostLens(model, X_train, y_train, metric="roc_auc",
+                 description="Predict customer churn", llm="any-provider")
+report = lens.diagnose()          # read-only
+plan = lens.suggest()             # ranked experiments
+result = lens.apply(plan[:3])     # test chosen ones
+best = lens.auto(budget_trials=50, max_cost_usd=2)
+```
+
+## Modes
+- Advise (default): diagnose and explain only
+- Approve: run experiments the user accepts
+- Auto: tune and drop or add features within set limits
+
+## Design
+1. Code computes diagnostics (overfitting, leakage, imbalance, weak segments, SHAP stability).
+2. The LLM reads a short summary and proposes actions in a fixed JSON schema.
+3. Code validates each proposal, trains and scores it.
+4. Keep a change only if it beats cross-validation noise.
+
+Every run produces a structured record: diagnostics, suggestion, parameters, scores, decision.
+Changes can be undone. The winning pipeline exports as plain Python.
+
+## Guardrails
+- A locked test set the LLM never sees
+- No free-form code execution in v1
+- No raw rows sent to the LLM by default
+- Limits on trials, time and cost
+- No normalization or scaling suggestions for tree boosters
+
+## Build order
+1. `diagnose()`, rules only, binary classification and regression
+2. `suggest()`, LLM explains and ranks
+3. `apply()`, hyperparameters and feature removal
+4. `auto()` and feature generation
+Later: MLflow logging (optional extra, parent run per session, child per experiment), Streamlit UI.
+Keep the core independent of both.
+
+## Models
+- Dev: GPT-6 Luna (`gpt-6-luna`)
+- Local: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB)
+- Switch by config: own small client using the `openai` package (optional `llm` extra) for both
+- If the local model is loaded, train XGBoost on CPU
+- API keys come from environment variables, never committed
+
+## Evaluation
+- Compare with plain Optuna and FLAML on 10-20 public datasets, same compute budget
+- Compare the two LLMs on 20-30 diagnosis cases: valid JSON rate, sensible suggestions, score gain

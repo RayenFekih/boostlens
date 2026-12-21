@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pkl
+*.db
+*.sqlite3
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets
+.env
+*.env
+*secret*.json
+*key*.json
+*.pem
+
+# Downloaded datasets
+data/*
+!data/.gitkeep
+
+# Caches and coverage
+.cache/
+.pytest_cache/
+.ruff_cache/
+*.coverage
+htmlcov/
+
+# Logs, IDE and OS files
+*.log
+.idea/
+.DS_Store
+Thumbs.db
