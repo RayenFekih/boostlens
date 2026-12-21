@@ -84,12 +84,16 @@ Changes can be undone. The winning pipeline exports as plain Python.
 - No normalization or scaling suggestions for tree boosters
 
 ## Build order
-1. `diagnose()`, rules only, binary classification and regression
+Goal: a published library and a portfolio showcase. Each stage gets its own plan first.
+
+1. `diagnose()`, rules only, binary classification and regression; CI; check the PyPI name is free
 2. `suggest()`, LLM explains and ranks
 3. `apply()`, hyperparameters and feature removal
 4. `auto()` and feature generation
-Later: MLflow logging (optional extra, parent run per session, child per experiment), Streamlit UI.
-Keep the core independent of both.
+5. Evaluation
+6. PyPI 0.1.0, license, public repo, README with results, diagram and GIF
+7. Extras: Streamlit demo, then MLflow logging (parent run per session, child per experiment).
+   Optional extras that the core never imports
 
 ## Models
 - Dev: GPT-6 Luna (`gpt-6-luna`)
@@ -99,5 +103,10 @@ Keep the core independent of both.
 - API keys come from environment variables, never committed
 
 ## Evaluation
-- Compare with plain Optuna and FLAML on 10-20 public datasets, same compute budget
-- Compare the two LLMs on 20-30 diagnosis cases: valid JSON rate, sensible suggestions, score gain
+Keep it small and free where possible; extend only when a decision needs it.
+
+- Stage 1 data: synthetic sets with planted problems, plus 2-3 public datasets (one with time and
+  group columns)
+- Compare with plain Optuna and FLAML on about 5 public datasets, same compute budget
+- Compare the two LLMs on about 10 diagnosis cases: valid JSON rate, sensible suggestions, score gain
+- Tests use a fake LLM; paid runs are started by hand
