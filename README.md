@@ -4,8 +4,8 @@ A Python library that diagnoses why an XGBoost model underperforms, suggests fix
 shows proof.
 
 **Status:** early development. `BoostLens(...)` validates inputs and splits the data, and
-`diagnose()` reports its assumptions. No checks are built yet, and neither is anything after
-`diagnose()`.
+`diagnose()` checks for overfitting, underfitting and a wrong number of boosting rounds. Other
+checks, and everything after `diagnose()`, are not built yet.
 
 ## Proposed API
 

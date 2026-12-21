@@ -31,6 +31,11 @@ def test_splits_follow_the_context(machines, context):
             assert train.timestamp.max() < held_out.timestamp.min()
 
 
+def test_time_folds_train_on_at_least_half_of_the_rows(machines):
+    lens = BoostLens(*machines, "roc_auc", context=CASES["time"])
+    assert [len(train) for train, _ in lens._folds] == [800, 960, 1120, 1280, 1440]
+
+
 def test_random_test_set_is_a_fifth_of_the_rows(machines):
     lens = BoostLens(*machines, "roc_auc")
     assert (len(lens._X), len(lens._X_test)) == (1600, 400)

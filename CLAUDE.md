@@ -5,8 +5,8 @@
 tests them, and shows proof. It is not just another auto-tuner.
 
 ## Status
-Stage 1 in progress. Done: 1a (inputs, splits, report, CI). Next: 1b (overfitting, underfitting,
-boosting rounds), then 1c (leakage, conflicting labels, data basics), 1d (imbalance, shift),
+Stage 1 in progress. Done: 1a (inputs, splits, report, CI), 1b (overfitting, underfitting,
+boosting rounds). Next: 1c (leakage, conflicting labels, data basics), 1d (imbalance, shift),
 1e (public datasets, thresholds).
 
 ## Layout

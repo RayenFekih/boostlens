@@ -8,8 +8,8 @@ from boostlens import BoostLens, Constraints, Context
 def test_report_is_readable_and_structured(machines):
     report = BoostLens(*machines, "average_precision").diagnose()
     assert "Assumptions" in str(report)
-    assert "Checks run\n  - none" in str(report)
-    assert set(report.to_dict()) == {"findings", "assumptions", "checks_run", "questions"}
+    assert "Scores" in str(report)
+    assert set(report.to_dict()) == {"findings", "assumptions", "checks_run", "scores", "questions"}
 
 
 def test_regression_is_accepted(machines):

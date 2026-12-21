@@ -18,6 +18,7 @@ class Report:
     findings: list[Finding] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
     checks_run: list[str] = field(default_factory=list)
+    scores: dict = field(default_factory=dict)  # higher is better, so errors are negative
 
     @property
     def questions(self) -> list[str]:
@@ -27,8 +28,18 @@ class Report:
         return asdict(self) | {"questions": self.questions}
 
     def __str__(self) -> str:
+        findings = [f"[{f.severity}] {f.check}: {f.message}" for f in self.findings]
+        scores = []
+        if s := self.scores:
+            sign = -1 if s["metric"].startswith("neg_") else 1
+            scores = [
+                f"{s['metric'].removeprefix('neg_')}: validation {sign * s['validation']:.3g} "
+                f"(+/- {s['validation_std']:.2g} across folds), training {sign * s['train']:.3g}, "
+                f"ignoring the features {sign * s['baseline']:.3g}"
+            ]
         sections = {
-            "Findings": [f"[{f.severity}] {f.check}: {f.message}" for f in self.findings],
+            "Scores": scores,
+            "Findings": findings or (["No problems found by these checks."] if scores else []),
             "Questions for you": self.questions,
             "Assumptions": self.assumptions,
             "Checks run": [", ".join(self.checks_run) or "none"],

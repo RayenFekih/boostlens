@@ -16,6 +16,7 @@ from sklearn.model_selection import (
 )
 from xgboost import XGBClassifier, XGBRegressor
 
+from boostlens.diagnostics import CHECKS, Thresholds, collect
 from boostlens.report import Finding, Report
 
 N_FOLDS = 5
@@ -59,9 +60,11 @@ class BoostLens:
         X_test: pd.DataFrame | None = None,
         y_test: pd.Series | np.ndarray | None = None,
         context: Context | None = None,
+        thresholds: Thresholds | None = None,
         random_state: int = 0,
     ):
         self.context = context or Context()
+        self.thresholds = thresholds or Thresholds()
         self.model = model
         self.metric = metric
         self.random_state = random_state
@@ -102,6 +105,7 @@ class BoostLens:
             dev = np.arange(len(y))
             self._findings += self._test_set_findings(X_train, X_test)
 
+        self._rows_given = len(y)
         self._X, self._y = X_train.iloc[dev], y[dev]
         self._folds = _make_folds(
             self._y,
@@ -119,7 +123,42 @@ class BoostLens:
 
     def diagnose(self) -> Report:
         """Read-only. Never touches the test set."""
-        return Report(findings=list(self._findings), assumptions=list(self._assumptions))
+        evidence = collect(
+            self.model,
+            self._X[self.features],
+            self._y,
+            self._folds,
+            self.metric,
+            self.classifier,
+            self.thresholds,
+        )
+        assumptions = [
+            *self._assumptions,
+            "I don't know whether the model was trained with sample_weight, so refits use none.",
+        ]
+        refit_rows = np.mean([len(train) for train, _ in self._folds])
+        if refit_rows < 0.5 * self._rows_given:
+            assumptions.append(
+                f"Refits train on about {refit_rows:.0f} rows, fewer than the {self._rows_given} "
+                "you passed, so the train/validation gap can look larger than your model's."
+            )
+        if evidence.fixed_rounds:
+            assumptions.append(
+                f"The model used early stopping, so refits train exactly {evidence.fixed_rounds} "
+                "rounds."
+            )
+        return Report(
+            findings=[*self._findings, *(f for check in CHECKS for f in check(evidence))],
+            assumptions=assumptions,
+            checks_run=[check.__name__ for check in CHECKS],
+            scores={
+                "metric": self.metric,
+                "train": float(evidence.train.mean()),
+                "validation": float(evidence.validation.mean()),
+                "validation_std": float(evidence.validation.std(ddof=1)),
+                "baseline": float(evidence.baseline.mean()),
+            },
+        )
 
     def _split_column_findings(self) -> list[Finding]:
         columns = [self.context.time_column, self.context.group_column]
@@ -291,9 +330,10 @@ def _make_folds(y, time, groups, classifier: bool, seed: int) -> list[Split]:
                 (rows[(time < cutoff) & ~held_out], rows[(time >= cutoff) & held_out]),
             )
     elif time is not None:
-        # Expanding window: train on everything before each of the last N_FOLDS blocks.
+        # Expanding window: validate on each tenth of the later half, train on all rows before it.
+        # Starting at half keeps folds close to the full size, so their scores stay comparable.
         ordered = np.sort(time)
-        edges = [ordered[len(y) * k // (N_FOLDS + 1)] for k in range(1, N_FOLDS + 1)]
+        edges = [ordered[len(y) * (N_FOLDS + k) // (2 * N_FOLDS)] for k in range(N_FOLDS)]
         ends = [*edges[1:], None]
         folds = [
             (rows[time < start], rows[(time >= start) & (True if end is None else time < end)])
