@@ -192,6 +192,7 @@ class BoostLens:
             report,
             self.features,
             self.context,
+            type(self.model).__name__,
             self.model.get_params(),
             self.classifier,
             self._rows_given,

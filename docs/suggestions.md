@@ -5,7 +5,10 @@ and every rule code applies to its answer. The code is in `src/boostlens/advisor
 
 ## What is sent
 
-One request: a fixed system prompt (the schema and rules) and one JSON summary. Nothing else.
+One request: a fixed system prompt and one JSON summary. Nothing else. The system prompt tells the
+model what boostlens is, how the summary fields are produced (cross-validation on refits, score
+signs, the no-feature baseline, what each check means, why assumptions limit the evidence), the
+XGBoost defaults, and that it should build on the findings instead of repeating them.
 
 | Field | Content | Can be sensitive? |
 |---|---|---|
@@ -13,6 +16,7 @@ One request: a fixed system prompt (the schema and rules) and one JSON summary. 
 | `rows` | number of rows given | no |
 | `features` | the model's column names | yes, names can reveal the domain |
 | `context` | what you put in `Context`: description, time and group column names, `feature_descriptions`, `priority`, `constraints.keep` and `.exclude`. Empty fields are left out | yes, it is free text you wrote |
+| `model_class` | `XGBClassifier` or `XGBRegressor` | no |
 | `model_params` | your model's values for the allowed parameters below, when set | no |
 | `scores` | metric name; training, validation, validation std and no-feature baseline scores | no |
 | `findings` | for each finding: check name, severity, message, evidence numbers and feature names, and the question | names only |

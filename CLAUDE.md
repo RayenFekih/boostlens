@@ -111,7 +111,8 @@ Later checks: weak segments, SHAP stability, calibration and decision threshold,
 features.
 
 ## Models
-- Dev: hosted API first (Tuna AI, `https://api.tunai.tn/v1`): GPT-6 Luna, GPT-OSS 120B
+- Dev: hosted API first (Tuna AI, `https://api.tunai.tn/v1`). Default `gpt-6-luna`; GPT-OSS 120B
+  (`openai/gpt-oss-120b`) padded plans with changes that did nothing on AI4I. Prices in `.env` are TND
 - Local later: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB), same client
 - Switch by config: own small client (`llm.py`) using the `openai` package (optional `llm` extra)
 - If the local model is loaded, train XGBoost on CPU

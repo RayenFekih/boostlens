@@ -196,13 +196,16 @@ def test_summary_holds_no_data_values(machines):
     )
     lens = BoostLens(model, X, y, "average_precision", context=context)
     report = lens.diagnose()
-    summary = build_summary(report, lens.features, context, model.get_params(), True, len(y))
+    summary = build_summary(
+        report, lens.features, context, "XGBClassifier", model.get_params(), True, len(y)
+    )
     text = json.dumps(summary, default=str)
     assert set(summary) == {
         "task",
         "rows",
         "features",
         "context",
+        "model_class",
         "model_params",
         "scores",
         "findings",
@@ -239,3 +242,17 @@ def test_suggest_without_an_llm_raises_a_clear_error(machines):
     model, X, y = machines
     with pytest.raises(SuggestionError, match="No LLM configured"):
         BoostLens(model, X, y, "average_precision").suggest()
+
+
+def test_prompt_explains_the_library_and_asks_to_build_on_findings():
+    prompt = build_request({}, True).system
+    for needle in [
+        "boostlens",
+        "build on the findings",
+        "assumptions",
+        "XGBoost default",
+        "baseline",
+    ]:
+        assert needle in prompt
+    # the token cost of this context stays modest
+    assert build_request({}, True).input_tokens < 1500

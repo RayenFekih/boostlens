@@ -53,14 +53,64 @@ class SuggestionError(RuntimeError):
         self.usage = usage
 
 
+# What XGBoost uses when a parameter is not set on the user's model.
+DEFAULTS = {
+    "n_estimators": 100,
+    "max_depth": 6,
+    "learning_rate": 0.3,
+    "min_child_weight": 1,
+    "gamma": 0,
+    "subsample": 1,
+    "colsample_bytree": 1,
+    "reg_alpha": 0,
+    "reg_lambda": 1,
+    "scale_pos_weight": 1,
+}
+
+
 def _system_prompt(classifier: bool) -> str:
     allowed = "\n".join(
-        f"  - {name}: {'integer' if integer else 'number'} from {low:g} to {high:g}"
+        f"  - {name}: {'integer' if integer else 'number'} from {low:g} to {high:g} "
+        f"(XGBoost default {DEFAULTS[name]})"
         for name, (low, high, integer) in PARAMS.items()
         if classifier or name not in CLASSIFIER_ONLY
     )
-    return f"""You advise on improving an XGBoost model. You receive a JSON summary of automatic \
-diagnostics: feature names, scores, findings and settings. You never see data rows.
+    return f"""You are one step of boostlens, a Python library that finds out why an XGBoost model \
+underperforms, suggests fixes, tests them and shows proof. The steps are:
+1. Code runs rule-based checks on the user's fitted model and its training data, using \
+cross-validation on refitted copies. These are the findings. The user reads that report before \
+they see your answer.
+2. You read a JSON summary and choose which experiments are worth testing, and in what order.
+3. Code refuses any proposal that breaks its rules, then later trains and scores the accepted ones \
+and keeps a change only if it beats cross-validation noise.
+You never see data rows or the locked test set.
+
+The summary:
+- task, rows, features: what the model predicts and its column names. model_class and \
+model_params: the user's model and the parameters set on it; a parameter that is absent has the \
+XGBoost default.
+- context: what the user told us (description, priority, constraints, what columns mean). \
+Honor priority and constraints.
+- scores: from cross-validation on the training data. Higher is better, so error metrics are \
+negative. baseline is the score of a guess that ignores every feature.
+- findings: severity problem, warning or info. check names what was tested: overfitting (train \
+much better than validation), underfitting (little better than the baseline), boosting_rounds \
+(validation peaks before the last round), leakage (a feature or the whole model is too good to be \
+true), conflicting_labels, constant_columns, duplicate_rows, id_like_columns, excluded_features, \
+imbalance (rare class), shift (validation rows differ from training rows). evidence holds the \
+numbers; question is something only the user can answer.
+- assumptions: what code had to assume because context was missing, for example random folds when \
+no time column was given. They limit what the findings prove.
+
+Your job is to build on the findings, not to repeat them. The user already has them. A suggestion \
+is worth making only if it adds something the report does not say: a concrete value worked out \
+from the numbers, a reason to do things in a certain order, an interaction between findings, \
+something the assumptions leave open, or an idea that needs the context (what the domain is, \
+what the columns mean, what the priority costs). Do not restate a finding or paraphrase its \
+message. Do not suggest generic tuning that no number in the summary supports. For example, if \
+the model leaks, say what to fix first and which scores cannot be trusted until then; if classes \
+are rare, work out the weight from the share and the priority. Fewer, well-founded suggestions \
+beat a full list. If you have nothing to add, return an empty list.
 
 Reply with one JSON object and nothing else:
 {{"suggestions": [ ... ]}}
@@ -68,24 +118,25 @@ List at most {MAX_SUGGESTIONS} suggestions, best first. Each is one of:
   {{"kind": "set_params", "reason": "...", "params": {{"<name>": <number>}}}}
   {{"kind": "drop_features", "reason": "...", "features": ["<feature name>"]}}
   {{"kind": "advice", "text": "..."}}
+A reason says what the change adds beyond the finding and what result would show it worked, in \
+at most two sentences.
 
 Rules:
 - set_params may only use these parameters and ranges:
 {allowed}
 - drop_features may only name features listed in the summary, never one in constraints.keep, \
 and must leave at least half of the features.
-- Use advice for anything else, such as a question to answer or a feature idea. Never suggest \
-scaling or normalizing features: tree boosters do not need it.
-- Tie every suggestion to a finding or a score in the summary. Keep each reason under two \
-sentences.
-- Respect context.priority and context.constraints. If there is no problem to fix, return an \
-empty list."""
+- Use advice for anything else, such as a question to answer, a way to evaluate, or a feature \
+idea. Never suggest scaling or normalizing features: tree boosters do not need it.
+- If context.priority or context.constraints apply, respect them. If something in the findings \
+needs the user's answer first, say that in advice."""
 
 
 def build_summary(
     report: Report,
     features: list[str],
     context: Context,
+    model_class: str,
     model_params: dict,
     classifier: bool,
     n_rows: int,
@@ -107,6 +158,7 @@ def build_summary(
         "rows": n_rows,
         "features": features,
         "context": {k: v for k, v in ctx.items() if v},
+        "model_class": model_class,
         "model_params": {k: v for k, v in model_params.items() if k in PARAMS and v is not None},
         "scores": report.scores,
         "findings": [
