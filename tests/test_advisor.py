@@ -215,3 +215,27 @@ def test_summary_holds_no_data_values(machines):
     for value in X["temperature"].head(20):
         assert f"{value:.4f}" not in text
     assert str(X["timestamp"].iloc[0]) not in text
+
+
+def test_suggest_through_the_lens(machines):
+    model, X, y = machines
+    llm = FakeLLM(reply({"kind": "set_params", "reason": "overfits", "params": {"max_depth": 2}}))
+    lens = BoostLens(model, X, y, "average_precision", llm=llm)
+    report = lens.diagnose()
+    plan = lens.suggest()
+    assert plan[0].params == {"max_depth": 2}
+    assert json.loads(llm.asked[0][1])["scores"] == report.scores  # reused, not recomputed
+
+
+def test_dry_run_sends_nothing_and_needs_no_llm(machines):
+    model, X, y = machines
+    llm = FakeLLM()
+    request = BoostLens(model, X, y, "average_precision", llm=llm).suggest(dry_run=True)
+    assert "nothing sent" in str(request) and not llm.asked
+    assert BoostLens(model, X, y, "average_precision").suggest(dry_run=True).input_tokens > 100
+
+
+def test_suggest_without_an_llm_raises_a_clear_error(machines):
+    model, X, y = machines
+    with pytest.raises(SuggestionError, match="No LLM configured"):
+        BoostLens(model, X, y, "average_precision").suggest()

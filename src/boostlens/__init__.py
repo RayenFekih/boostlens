@@ -1,7 +1,24 @@
 """Diagnose why an XGBoost model underperforms, test fixes, and show proof."""
 
+from boostlens.advisor import SuggestionError
 from boostlens.config import Settings
 from boostlens.lens import BoostLens, Constraints, Context
-from boostlens.report import Finding, Report
+from boostlens.llm import LLM, Completion, LLMError, OpenAICompatible
+from boostlens.report import Experiment, Finding, Plan, Rejected, Report
 
-__all__ = ["BoostLens", "Constraints", "Context", "Finding", "Report", "Settings"]
+__all__ = [
+    "LLM",
+    "BoostLens",
+    "Completion",
+    "Constraints",
+    "Context",
+    "Experiment",
+    "Finding",
+    "LLMError",
+    "OpenAICompatible",
+    "Plan",
+    "Rejected",
+    "Report",
+    "Settings",
+    "SuggestionError",
+]

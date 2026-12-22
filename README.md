@@ -5,8 +5,9 @@ shows proof.
 
 **Status:** early development. `BoostLens(...)` validates inputs and splits the data, and
 `diagnose()` checks for overfitting, underfitting, a wrong number of boosting rounds, leakage,
-conflicting labels, class imbalance, shift over time and basic data problems. Other checks, and everything after `diagnose()`, are
-not built yet.
+conflicting labels, class imbalance, shift over time and basic data problems. `suggest()` asks a
+language model for ranked experiments and keeps only those that code validates; it changes
+nothing yet. Everything after `suggest()` is not built.
 
 ## Proposed API
 
@@ -23,13 +24,35 @@ lens = BoostLens(
         group_column="machine_id",
         priority="recall",
     ),
-    llm="any-provider",  # not accepted yet (stage 2)
+    llm="gpt-6-luna",  # any model name on an OpenAI-compatible API; see below
 )
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
 result = lens.apply(plan[:3])     # test chosen ones
 best = lens.auto(budget_trials=50, max_cost_usd=2)
 ```
+
+## Suggestions from a language model
+
+```bash
+pip install "boostlens[llm]"
+```
+
+`suggest()` sends a short summary (feature names, your context text, scores, findings; never rows
+or the test set) and returns a `Plan` of validated experiments. `suggest(dry_run=True)` returns the
+exact request and a rough size, and sends nothing. What is sent and what code refuses is listed in
+[docs/suggestions.md](docs/suggestions.md).
+
+Pass the key in one of these ways, first match wins:
+
+1. In code: `llm=OpenAICompatible(model="...", api_key=my_key, base_url="https://...")`
+2. Environment variables: `BOOSTLENS_LLM_API_KEY`, `BOOSTLENS_LLM_BASE_URL`, `BOOSTLENS_LLM_MODEL`
+   (or the usual `OPENAI_API_KEY` and `OPENAI_BASE_URL`), then `llm="model-name"`
+3. A `.env` file in the working directory with the same names (see `.env.example`)
+4. Any object with `complete(system, user)` returning a `Completion`, for other providers or tests
+
+Any OpenAI-compatible server works, including a local one such as Ollama. The key never appears in
+a repr, a report or an error message.
 
 ## Try it on public data
 

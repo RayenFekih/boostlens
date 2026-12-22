@@ -6,7 +6,9 @@ tests them, and shows proof. It is not just another auto-tuner.
 
 ## Status
 Stage 1 (`diagnose()`) is done: inputs, splits, report, CI, and every check listed under Design,
-tried on AI4I, Diabetes 130 and Bike Sharing (`docs/datasets.md`). Next: plan stage 2, `suggest()`.
+tried on AI4I, Diabetes 130 and Bike Sharing (`docs/datasets.md`). Stage 2 (`suggest()`) is done: client, advisor,
+validation (`docs/suggestions.md`), tried with both models on the six dataset cases. Next: plan
+stage 3, `apply()`.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -109,11 +111,14 @@ Later checks: weak segments, SHAP stability, calibration and decision threshold,
 features.
 
 ## Models
-- Dev: GPT-6 Luna (`gpt-6-luna`)
-- Local: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB)
-- Switch by config: own small client using the `openai` package (optional `llm` extra) for both
+- Dev: hosted API first (Tuna AI, `https://api.tunai.tn/v1`): GPT-6 Luna, GPT-OSS 120B
+- Local later: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB), same client
+- Switch by config: own small client (`llm.py`) using the `openai` package (optional `llm` extra)
 - If the local model is loaded, train XGBoost on CPU
-- API keys come from environment variables, never committed
+- Key order: `OpenAICompatible(api_key=...)`, then `BOOSTLENS_LLM_*` or `OPENAI_*` variables, then
+  an optional `.env`. Never committed, never in a repr, report or error
+- Never read or edit a real `.env` (denied in `.claude/settings.json`); only edit `.env.example`
+- Before any paid LLM call, tell the user the token estimate and cost, and wait for the OK
 
 ## Evaluation
 Keep it small and free where possible; extend only when a decision needs it.

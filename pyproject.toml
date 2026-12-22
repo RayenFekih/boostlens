@@ -12,8 +12,12 @@ dependencies = [
     "xgboost>=2.1.4",
 ]
 
+[project.optional-dependencies]
+llm = ["openai>=1.40"]
+
 [dependency-groups]
 dev = [
+    "boostlens[llm]",
     "ipykernel>=7.4.0",
     "pytest>=8",
     "ruff>=0.16.6",

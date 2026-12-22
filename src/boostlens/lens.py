@@ -16,9 +16,11 @@ from sklearn.model_selection import (
 )
 from xgboost import XGBClassifier, XGBRegressor
 
+from boostlens.advisor import Request, SuggestionError, advise, build_request, build_summary
 from boostlens.config import Settings
 from boostlens.diagnostics import CHECKS, collect
-from boostlens.report import Finding, Report
+from boostlens.llm import LLM, OpenAICompatible
+from boostlens.report import Finding, Plan, Report
 
 Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out rows)
 
@@ -56,9 +58,12 @@ class BoostLens:
         X_test: pd.DataFrame | None = None,
         y_test: pd.Series | np.ndarray | None = None,
         context: Context | None = None,
+        llm: str | LLM | None = None,
         settings: Settings | None = None,
         random_state: int = 0,
     ):
+        self.llm = OpenAICompatible(model=llm) if isinstance(llm, str) else llm
+        self._report: Report | None = None
         self.context = context or Context()
         self.settings = settings or Settings()
         self.model = model
@@ -161,7 +166,7 @@ class BoostLens:
         if changed := self.settings.changed():
             listed = ", ".join(f"{name}={value}" for name, value in changed.items())
             assumptions.append(f"Settings changed from their defaults: {listed}.")
-        return Report(
+        self._report = Report(
             findings=[*self._findings, *(f for check in CHECKS for f in check(evidence))],
             assumptions=assumptions,
             checks_run=[check.__name__ for check in CHECKS],
@@ -173,6 +178,31 @@ class BoostLens:
                 "baseline": float(evidence.baseline.mean()),
             },
         )
+        return self._report
+
+    def suggest(self, dry_run: bool = False) -> Plan | Request:
+        """Ask the language model for ranked experiments, and keep those code accepts.
+
+        Uses the last `diagnose()` report (runs it if there is none). Only a summary of it is sent,
+        never rows or the test set. `dry_run=True` returns the exact request and sends nothing.
+        Nothing is trained or changed.
+        """
+        report = self._report or self.diagnose()
+        summary = build_summary(
+            report,
+            self.features,
+            self.context,
+            self.model.get_params(),
+            self.classifier,
+            self._rows_given,
+        )
+        if dry_run:
+            return build_request(summary, self.classifier)
+        if self.llm is None:
+            raise SuggestionError(
+                "No LLM configured: pass llm='<model name>' or an object with complete().", [], {}
+            )
+        return advise(self.llm, summary, self.features, self.context, self.classifier)
 
     def _split_column_findings(self) -> list[Finding]:
         columns = [self.context.time_column, self.context.group_column]
