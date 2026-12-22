@@ -29,6 +29,11 @@ Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out r
 class Constraints:
     keep: Sequence[str] = ()  # features that must not be dropped
     exclude: Sequence[str] = ()  # features that must not be used
+    max_model_bytes: int | None = None  # serialized size of the model, as `apply()` measures it
+
+    def __post_init__(self):
+        if self.max_model_bytes is not None and self.max_model_bytes <= 0:
+            raise ValueError("max_model_bytes must be positive.")
 
 
 @dataclass(frozen=True)
@@ -213,6 +218,7 @@ class BoostLens:
                 severity="warning",
                 message=f"The model uses '{column}' as a feature, but it also defines the split, "
                 "so its values in validation rows were never seen in training.",
+                evidence={"feature": column},
                 question=f"Will '{column}' carry any meaning for the rows you predict on?",
             )
             for column in columns

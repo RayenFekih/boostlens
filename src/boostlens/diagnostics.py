@@ -85,7 +85,7 @@ def collect(
     seed: int = 0,
 ) -> Evidence:
     X = data[features]
-    template, fixed_rounds = _refit_template(model)
+    template, fixed_rounds = refit_template(model)
     scorer = get_scorer(metric)
     dummy = DummyClassifier(strategy="prior") if classifier else DummyRegressor()
     train_scores, validation_scores, baselines, fitted = [], [], [], []
@@ -138,7 +138,7 @@ def collect(
     )
 
 
-def _refit_template(model: XGBModel) -> tuple[XGBModel, int | None]:
+def refit_template(model: XGBModel) -> tuple[XGBModel, int | None]:
     """An unfitted copy of the model. Early stopping needs an `eval_set`, so it is replaced."""
     template = clone(model)
     best = getattr(model, "best_iteration", None)

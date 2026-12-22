@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     shift_inner_folds: int = Field(3, ge=2)
     shift_max_rows: int = Field(20_000, ge=100)  # rows per fold used to look for shift
 
+    # Applying experiments: a change must beat the fold noise and also this minimum size.
+    min_gain: float = Field(0.005, ge=0)  # same size as `rounds`
+    min_gain_relative: float = Field(0.02, ge=0)  # for `neg_*` metrics, as a share of the error
+    max_seconds: float = Field(900, gt=0)  # no experiment starts after this much time
+
     curve_points: int = Field(25, ge=5)  # how many boosting rounds are scored along the way
     small_refit_share: float = Field(0.5, ge=0, le=1)  # warn when folds train on less than this
 

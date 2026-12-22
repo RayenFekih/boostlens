@@ -224,7 +224,7 @@ def _number(value, integer: bool):
     return float(value)
 
 
-def _check(item, features: list[str], context: Context, classifier: bool) -> Experiment:
+def check_proposal(item, features: list[str], context: Context, classifier: bool) -> Experiment:
     """Turn one proposal into an Experiment, or raise ValueError with the rule it broke."""
     if not isinstance(item, dict):
         raise ValueError("a suggestion must be a JSON object")
@@ -282,7 +282,7 @@ def validate(
     for item in proposals:
         shown = item if isinstance(item, dict) else {"value": repr(item)[:100]}
         try:
-            experiment = _check(item, features, context, classifier)
+            experiment = check_proposal(item, features, context, classifier)
         except ValueError as error:
             rejected.append(Rejected(shown, str(error)))
             continue

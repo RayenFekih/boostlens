@@ -102,3 +102,35 @@ class Plan:
         if self.rejected:
             lines += ["Refused by code:", *(f"  - {r.reason}" for r in self.rejected)]
         return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Trial:
+    """One step of `apply()`: what was tried, what was measured, and what was decided.
+
+    `kind` says how it was judged: a "constraint" or a "correction" is applied first and not
+    judged by score; an "experiment" is accepted only if it beats the noise.
+    """
+
+    kind: Literal["constraint", "correction", "experiment"]
+    decision: Literal["accepted", "rejected", "skipped"]
+    reason: str
+    experiment: Experiment | None = None
+    features: list[str] = field(default_factory=list)  # removed by a constraint or correction
+    finding: str | None = None  # the finding a correction answers
+    question: str | None = None  # the question that finding asked
+    params: dict = field(default_factory=dict)  # parameter changes in force after this step
+    removed: list[str] = field(default_factory=list)  # features removed after this step
+    before: dict = field(default_factory=dict)  # measures of the best configuration before
+    after: dict = field(default_factory=dict)  # measures of this candidate
+    fold_scores: list[float] = field(default_factory=list)  # candidate, validation, per fold
+    gain: float | None = None  # mean per-fold gain over the best so far (higher is better)
+    noise: float | None = None  # noise_multiplier times the spread of the per-fold gains
+    trade: str | None = None  # what was given up, when accepted at a lower score
+    seconds: float = 0.0
+
+    def __str__(self) -> str:
+        what = str(self.experiment) if self.experiment else ", ".join(self.features)
+        return f"[{self.decision}] {self.kind}: {what} -- {self.reason}" + (
+            f" ({self.trade})" if self.trade else ""
+        )
