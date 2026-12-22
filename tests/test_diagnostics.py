@@ -229,3 +229,11 @@ def test_machines_that_differ_from_each_other_are_not_a_shift():
         return X.assign(temperature=X.temperature + 3 * odd), y
 
     assert "shift" not in found(diagnose_data(odd_machines, context=CONTEXTS["group"]))
+
+
+def test_shift_is_skipped_and_stated_with_too_few_groups():
+    X, y = make_machines(machines=6)
+    model = XGBClassifier(**HEALTHY).fit(X[FEATURES], y)
+    report = BoostLens(model, X, y, "roc_auc", context=CONTEXTS["group"]).diagnose()
+    assert "shift" not in found(report)
+    assert any("too few groups" in a for a in report.assumptions)

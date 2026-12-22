@@ -31,6 +31,17 @@ result = lens.apply(plan[:3])     # test chosen ones
 best = lens.auto(budget_trials=50, max_cost_usd=2)
 ```
 
+## Try it on public data
+
+```bash
+uv run python benchmarks/datasets.py ai4i
+```
+
+Cases: `ai4i`, `ai4i-clean`, `diabetes`, `diabetes-nogroup`, `bike`, `bike-clean`. Data comes from
+the UCI repository (CC BY 4.0) and is downloaded into `data/`. Results are in
+[docs/datasets.md](docs/datasets.md); how every line of a report is decided is in
+[docs/report-rules.md](docs/report-rules.md).
+
 ## Development
 
 Needs [uv](https://docs.astral.sh/uv/). Python 3.11 or newer; development uses 3.12.

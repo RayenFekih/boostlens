@@ -5,9 +5,8 @@
 tests them, and shows proof. It is not just another auto-tuner.
 
 ## Status
-Stage 1 in progress. Done: 1a (inputs, splits, report, CI), 1b (overfitting, underfitting,
-boosting rounds), 1c (leakage, conflicting labels, data basics), 1d (imbalance, shift). Next:
-1e (public datasets, thresholds).
+Stage 1 (`diagnose()`) is done: inputs, splits, report, CI, and every check listed under Design,
+tried on AI4I, Diabetes 130 and Bike Sharing (`docs/datasets.md`). Next: plan stage 2, `suggest()`.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -16,7 +15,7 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
 `config.py` (all tunable numbers, `pydantic-settings`, `BOOSTLENS_*` variables), `lens.py`
 (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
 (prompt, JSON schema, validation), `experiments.py` (apply, undo, scoring, export, auto).
-`tests/`, `benchmarks/` (evaluation), `data/` (downloaded datasets, gitignored).
+`tests/`, `benchmarks/datasets.py` (public datasets), `data/` (downloaded, gitignored).
 `docs/report-rules.md` maps every line of the report to its rule: update it with each new one.
 
 ## Decisions

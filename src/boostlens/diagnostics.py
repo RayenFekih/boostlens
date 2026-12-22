@@ -16,7 +16,7 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.metrics import get_scorer, r2_score, roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold, cross_val_predict
+from sklearn.model_selection import StratifiedKFold, cross_val_predict
 from xgboost import DMatrix, XGBClassifier, XGBModel, XGBRegressor
 
 from boostlens.config import Settings
@@ -38,6 +38,7 @@ class Evidence:
     strength: float  # AUC or R² of the whole model in validation
     alone: dict[str, float]  # AUC or R² of each feature on its own
     contribution: dict[str, float]  # each feature's share of the validation predictions
+    needed: dict[str, float]  # score lost when one feature is shuffled; only if near-perfect
     minority_rows: list[int]  # rows of the rarer class in each validation fold (classifiers)
     shift_by: str | None  # "time", "groups" or "time and groups"; None when folds are random
     shift: np.ndarray | None  # per fold AUC of telling training rows from validation rows
@@ -104,6 +105,9 @@ def collect(
         [scorer(_first_rounds(m, template, k), X_val, y_val) for k in rounds]
         for m, X_val, y_val in fitted
     ]
+    strength = float(np.mean([_strength(m, a, b, classifier) for m, a, b in fitted]))
+    limit = settings.leak_model_auc if classifier else settings.leak_model_r2
+    needed = _needed(fitted, features, classifier, seed) if strength >= limit else {}
     shift_by = " and ".join(
         label for label, column in (("time", time_column), ("groups", group_column)) if column
     )
@@ -119,7 +123,8 @@ def collect(
         features=features,
         excluded=excluded,
         classifier=classifier,
-        strength=float(np.mean([_strength(m, a, b, classifier) for m, a, b in fitted])),
+        strength=strength,
+        needed=needed,
         alone={name: _alone(model, X[[name]], y, folds, classifier) for name in features},
         contribution=_contributions(model, fitted, features),
         metric=metric,
@@ -173,6 +178,19 @@ def _alone(model: XGBModel, column: pd.DataFrame, y, folds, classifier: bool) ->
     return float(np.mean(scores))
 
 
+def _needed(fitted, features: list[str], classifier: bool, seed: int) -> dict[str, float]:
+    """How much each feature matters: the score lost when its values are shuffled."""
+    rng = np.random.default_rng(seed)
+    lost = dict.fromkeys(features, 0.0)
+    for model, X, y in fitted:
+        base = _strength(model, X, y, classifier)
+        for name in features:
+            shuffled = X.copy()
+            shuffled[name] = X[name].iloc[rng.permutation(len(X))].set_axis(X.index)
+            lost[name] += (base - _strength(model, shuffled, y, classifier)) / len(fitted)
+    return lost
+
+
 def _contributions(model: XGBModel, fitted, features: list[str]) -> dict[str, float]:
     """Each feature's share of the mean absolute SHAP value, over all validation rows."""
     total = np.zeros(len(features))
@@ -197,18 +215,27 @@ def _shift(model, X, data, group_column, folds, settings: Settings, seed: int):
         n_jobs=model.n_jobs,
     )
     aucs, distance = [], np.zeros(X.shape[1])
+    k = settings.shift_inner_folds
     for train, validation in folds:
+        if groups is not None and len(np.unique(groups[validation])) < k:
+            return None  # too few groups to split them into inner folds
         rows = np.concatenate([train, validation])
         origin = np.r_[np.zeros(len(train)), np.ones(len(validation))].astype(int)
         if len(rows) > settings.shift_max_rows:
             keep = np.sort(rng.choice(len(rows), settings.shift_max_rows, replace=False))
             rows, origin = rows[keep], origin[keep]
-        # Rows of one group must stay together, or the model just memorises the groups.
-        inner = (
-            StratifiedKFold(settings.shift_inner_folds, shuffle=True, random_state=seed)
-            if groups is None
-            else StratifiedGroupKFold(settings.shift_inner_folds, shuffle=True, random_state=seed)
-        )
+        if groups is None:
+            inner = StratifiedKFold(k, shuffle=True, random_state=seed)
+        else:
+            # Rows of one group must stay together, or the model just memorises the groups.
+            # Training and validation groups are dealt out separately so every inner fold has both.
+            fold_of_group = {}
+            for part in (np.unique(groups[train]), np.unique(groups[validation])):
+                fold_of_group.update(
+                    zip(rng.permutation(part), np.arange(len(part)) % k, strict=True)
+                )
+            fold = np.array([fold_of_group[g] for g in groups[rows]])
+            inner = [(np.flatnonzero(fold != j), np.flatnonzero(fold == j)) for j in range(k)]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             chance = cross_val_predict(
@@ -216,7 +243,6 @@ def _shift(model, X, data, group_column, folds, settings: Settings, seed: int):
                 X.iloc[rows],
                 origin,
                 cv=inner,
-                groups=None if groups is None else groups[rows],
                 method="predict_proba",
             )[:, 1]
         aucs.append(roc_auc_score(origin, chance))
@@ -349,19 +375,25 @@ def leakage(e: Evidence) -> list[Finding]:
     if findings:
         return findings
 
-    ranked = sorted(e.contribution, key=e.contribution.get, reverse=True)
     if e.strength >= model_limit:
-        top = ", ".join(f"'{name}'" for name in ranked[:3])
+        needed = sorted(e.needed, key=e.needed.get, reverse=True)
+        names = [n for n in needed[:3] if e.needed[n] >= 0.05 * e.needed[needed[0]]]
+        top = ", ".join(f"'{name}'" for name in names)
         return [
             Finding(
                 check="leakage",
                 severity="warning",
                 message=f"The model is almost perfect in validation ({kind} {e.strength:.3f}), "
-                f"which is rare on real data. It relies mostly on {top}.",
-                evidence={"score": e.strength, "top_features": ranked[:3]},
-                question=f"Are {top} all known at the moment you make a prediction?",
+                f"which is rare on real data. It would lose the most without {top}.",
+                evidence={"score": e.strength, "top_features": names},
+                question=(
+                    f"Is {top} known at the moment you make a prediction?"
+                    if len(names) == 1
+                    else f"Are {top} all known at the moment you make a prediction?"
+                ),
             )
         ]
+    ranked = sorted(e.contribution, key=e.contribution.get, reverse=True)
     first = ranked[0]
     skilful = (e.validation > e.baseline).all()  # a dominant feature of a useless model is noise
     if len(ranked) > 1 and skilful and e.contribution[first] >= e.settings.dominance_share:

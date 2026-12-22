@@ -19,6 +19,7 @@ decides whether it appears, and the numbers are filled in.
 | Folds train on less than half of the rows you passed (on average) | Refits train on about N rows, fewer than the M you passed, so the train/validation gap can look larger than your model's. | `lens.py` |
 | The model has a `best_iteration` (it used early stopping) | The model used early stopping, so refits train exactly N rounds. | `lens.py` |
 | Neither a time nor a group column is set | Shift between training and validation rows was not checked: without a time or group column the folds are random, so they cannot differ. | `lens.py` |
+| A validation fold has fewer groups than `shift_inner_folds` (3) | Shift between training and validation rows was not checked: a validation fold has too few groups to test. | `lens.py` |
 | Any setting differs from its default | Settings changed from their defaults: name=value. | `lens.py` |
 
 If `time_column` is set but `group_column` is not (or the reverse), only the missing one is stated.
@@ -37,7 +38,7 @@ Terms:
 | `boosting_rounds`, too many | the best round beats the last one by more than the noise **and** 0.005 (error metrics: 2%) | `diagnostics.py` |
 | `boosting_rounds`, too few | not "too many", and the last fifth of the rounds still gained more than the noise **and** 0.005 (2%) | `diagnostics.py` |
 | `leakage`, one feature | a small model on that feature alone reaches AUC 0.98 (regression: R² 0.95) in validation | `diagnostics.py` |
-| `leakage`, whole model | no single feature does, but your model reaches AUC 0.99 (R² 0.98) | `diagnostics.py` |
+| `leakage`, whole model | no single feature does, but your model reaches AUC 0.99 (R² 0.98). It names the features whose shuffling costs the most score | `diagnostics.py` |
 | `leakage`, dominance | neither of the above, the model beats the guess on every fold, and one feature has 80% or more of the SHAP contributions | `diagnostics.py` |
 | `conflicting_labels` | more than 1% of rows have identical features but different labels (regression: targets more than 1 standard deviation apart) | `diagnostics.py` |
 | `constant_columns` | a feature has a single value | `diagnostics.py` |

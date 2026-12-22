@@ -145,9 +145,13 @@ class BoostLens:
                 "you passed, so the train/validation gap can look larger than your model's."
             )
         if evidence.shift is None:
+            why = (
+                "without a time or group column the folds are random, so they cannot differ"
+                if evidence.shift_by is None
+                else "a validation fold has too few groups to test"
+            )
             assumptions.append(
-                "Shift between training and validation rows was not checked: without a time or "
-                "group column the folds are random, so they cannot differ."
+                f"Shift between training and validation rows was not checked: {why}."
             )
         if evidence.fixed_rounds:
             assumptions.append(
