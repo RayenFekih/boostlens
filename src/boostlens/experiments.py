@@ -8,6 +8,7 @@ minimum size. This module never changes the user's model or data.
 
 from __future__ import annotations
 
+import ast
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -18,7 +19,7 @@ from sklearn.metrics import get_scorer
 
 from boostlens.advisor import DEFAULTS, check_proposal
 from boostlens.diagnostics import refit_template
-from boostlens.report import Experiment, Plan, Report, Trial
+from boostlens.report import Experiment, Plan, Report, Result, Trial
 
 if TYPE_CHECKING:
     from boostlens.lens import BoostLens
@@ -105,7 +106,7 @@ def measure(scores: Scores) -> dict:
 
 def _show(metric: str, value: float) -> str:
     """Errors are stored negated so higher is better; show them as the error."""
-    return f"{-value:.3g}" if metric.startswith("neg_") else f"{value:.3g}"
+    return f"{-value:.4g}" if metric.startswith("neg_") else f"{value:.4g}"
 
 
 def trade(metric: str, before: Scores, after: Scores) -> str:
@@ -412,3 +413,57 @@ def apply_plan(
     if over:
         assumptions.append(f"The model is still over max_model_bytes {limit:,}.")
     return Run(config, trials, baselines, assumptions, evaluator)
+
+
+def _literal_params(model) -> dict:
+    """The model's parameters that are plain values, for `to_python()`. Unset ones are left out."""
+    kept = {}
+    for name, value in model.get_params().items():
+        if value is None or name in ("callbacks", "early_stopping_rounds"):
+            continue
+        try:
+            ast.literal_eval(repr(value))
+        except (ValueError, SyntaxError):
+            continue
+        kept[name] = value
+    return kept
+
+
+def finish(lens: BoostLens, run: Run) -> Result:
+    """Refit the original setup and the winner on all development rows, score both on the test set.
+
+    The locked test set is used here once and never decides anything.
+    """
+    evaluator, config = run.evaluator, run.config
+    features = [f for f in lens.features if f not in config.removed]
+
+    def fit(setup: Config):
+        used = [f for f in lens.features if f not in setup.removed]
+        model = clone(evaluator.template).set_params(**setup.params)
+        model.fit(lens._X[used], lens._y, verbose=False)
+        return model, used
+
+    test = {}
+    for key, setup in (("original", Config()), ("final", config)):
+        model, used = fit(setup)
+        test[key] = float(evaluator.scorer(model, lens._X_test[used], lens._y_test))
+        if key == "final":
+            winner = model
+    assumptions = [
+        *run.assumptions,
+        "Test scores come from refits on the development rows only, so your own model, which may "
+        "have seen the test rows, is not scored.",
+    ]
+    return Result(
+        metric=lens.metric,
+        trials=run.trials,
+        baselines=run.baselines,
+        params=dict(config.params),
+        removed=list(config.removed),
+        features=features,
+        test=test,
+        assumptions=assumptions,
+        model_class=type(winner).__name__,
+        model_params=_literal_params(winner),
+        model=winner,
+    )

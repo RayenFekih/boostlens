@@ -7,7 +7,7 @@ from xgboost import XGBClassifier
 
 from boostlens import BoostLens, Constraints, Context
 from boostlens.experiments import apply_plan
-from boostlens.report import Experiment
+from boostlens.report import Experiment, Plan
 
 
 def make_data(n=1500, seed=0):
@@ -196,3 +196,47 @@ def test_apply_never_changes_the_model_or_data():
     assert lens.model.get_params()["max_depth"] == 1
     assert lens.features == columns
     pd.testing.assert_frame_equal(lens._X, rows)
+
+
+def test_apply_returns_a_result_with_one_test_set_check():
+    lens = lens_for([*BASE, "leak"])
+    plan = Plan(experiments=[params(max_depth=4, n_estimators=100), params(n_estimators=101)])
+    result = lens.apply(plan, invalid=["leak"])
+    assert result.params == {"max_depth": 4, "n_estimators": 100}
+    assert result.removed == ["leak"] and result.features == BASE
+    assert set(result.test) == {"original", "final"}
+    # the original setup still uses the leaking column, so it looks perfect on the test set too
+    assert result.test["original"] > 0.99 and 0.9 < result.test["final"] < 0.99
+    assert [t.decision for t in result.trials] == ["accepted", "accepted", "rejected"]
+    assert result.model.get_params()["max_depth"] == 4
+    assert lens.model.get_params()["max_depth"] == 1  # the user's model is untouched
+    text = str(result)
+    assert "Locked test set" in text and "you confirmed" in text
+    assert "model" not in result.to_dict()
+
+
+def test_test_set_is_never_used_to_decide():
+    lens = lens_for(BASE)
+    before = lens._X_test.copy()
+    result = lens.apply([params(max_depth=4, n_estimators=100)])
+    pd.testing.assert_frame_equal(lens._X_test, before)
+    assert all(len(t.fold_scores) == len(lens._folds) for t in result.accepted)
+
+
+def test_to_python_rebuilds_the_winner():
+    lens = lens_for([*BASE, "leak"])
+    result = lens.apply([params(max_depth=4, n_estimators=100)], invalid=["leak"])
+    code = result.to_python()
+    assert "FEATURES = ['a', 'b', 'c']" in code and "max_depth=4" in code
+    scope = {"X_train": lens._X, "y_train": lens._y}
+    exec(code, scope)  # noqa: S102 - our own output
+    rebuilt = scope["model"]
+    expected = result.model.predict_proba(lens._X_test[result.features])
+    assert np.allclose(rebuilt.predict_proba(lens._X_test[result.features]), expected)
+
+
+def test_nothing_accepted_leaves_the_setup_as_it_was():
+    lens = lens_for(BASE, max_depth=4, n_estimators=100)
+    result = lens.apply([params(max_depth=1)])
+    assert result.params == {} and result.removed == [] and result.accepted == []
+    assert result.test["original"] == result.test["final"]

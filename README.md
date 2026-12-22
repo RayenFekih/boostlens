@@ -6,8 +6,9 @@ shows proof.
 **Status:** early development. `BoostLens(...)` validates inputs and splits the data, and
 `diagnose()` checks for overfitting, underfitting, a wrong number of boosting rounds, leakage,
 conflicting labels, class imbalance, shift over time and basic data problems. `suggest()` asks a
-language model for ranked experiments and keeps only those that code validates; it changes
-nothing yet. Everything after `suggest()` is not built.
+language model for ranked experiments and keeps only those that code validates. `apply()` tests
+them on the same folds, keeps what beats the noise, and exports the winner as plain Python.
+`auto()` is not built.
 
 ## Proposed API
 
@@ -28,7 +29,7 @@ lens = BoostLens(
 )
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
-result = lens.apply(plan[:3])     # test chosen ones
+result = lens.apply(plan[:3], invalid=["PWF"])  # test chosen ones; see below
 best = lens.auto(budget_trials=50, max_cost_usd=2)
 ```
 
@@ -53,6 +54,25 @@ Pass the key in one of these ways, first match wins:
 
 Any OpenAI-compatible server works, including a local one such as Ollama. The key never appears in
 a repr, a report or an error message.
+
+## Testing the suggestions
+
+`apply()` trains each experiment on the same folds as `diagnose()` and keeps a change only if it
+beats the fold noise and a minimum size. Your model and data are never changed. Two kinds of step
+are applied first and are not judged by score, because a score cannot say whether they are right:
+
+- constraints you declared in `Context(constraints=Constraints(exclude=[...], max_model_bytes=...))`
+- features you confirm are invalid with `invalid=["PWF"]`: a feature `diagnose()` flagged as
+  leakage, an identifier, or a split column, and that you answered "no" to ("is it known when you
+  predict?"). The score then falls to its honest level and every later experiment is judged from it
+
+```python
+result = lens.apply(plan, invalid=["PWF", "TWF", "HDF"])
+print(result)               # every step, its numbers and why it was kept or rejected
+result.test                 # locked test set: your original setup and the winner, scored once
+result.model                # the winner, refit on all development rows
+print(result.to_python())   # the winning pipeline as plain Python
+```
 
 ## Try it on public data
 

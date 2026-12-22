@@ -19,8 +19,9 @@ from xgboost import XGBClassifier, XGBRegressor
 from boostlens.advisor import Request, SuggestionError, advise, build_request, build_summary
 from boostlens.config import Settings
 from boostlens.diagnostics import CHECKS, collect
+from boostlens.experiments import apply_plan, finish
 from boostlens.llm import LLM, OpenAICompatible
-from boostlens.report import Finding, Plan, Report
+from boostlens.report import Experiment, Finding, Plan, Report, Result
 
 Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out rows)
 
@@ -209,6 +210,23 @@ class BoostLens:
                 "No LLM configured: pass llm='<model name>' or an object with complete().", [], {}
             )
         return advise(self.llm, summary, self.features, self.context, self.classifier)
+
+    def apply(
+        self,
+        experiments: Plan | Sequence[Experiment],
+        *,
+        invalid: Sequence[str] = (),
+        max_seconds: float | None = None,
+    ) -> Result:
+        """Test experiments on the same folds as `diagnose()` and keep what beats the noise.
+
+        Order: constraints, then the features you confirm in `invalid` (a finding of `diagnose()`
+        you answered "no" to: leakage, id_like_columns or split_columns), then each experiment in
+        order, each judged against the best so far. The locked test set is scored once at the end
+        and decides nothing. Your model and data are never changed.
+        """
+        run = apply_plan(self, list(experiments), list(invalid), max_seconds)
+        return finish(self, run)
 
     def _split_column_findings(self) -> list[Finding]:
         columns = [self.context.time_column, self.context.group_column]

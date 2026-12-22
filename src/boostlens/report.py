@@ -134,3 +134,79 @@ class Trial:
         return f"[{self.decision}] {self.kind}: {what} -- {self.reason}" + (
             f" ({self.trade})" if self.trade else ""
         )
+
+
+def _score(metric: str, value: float) -> str:
+    return f"{-value:.4g}" if metric.startswith("neg_") else f"{value:.4g}"
+
+
+@dataclass
+class Result:
+    """What `apply()` returns: every step with its numbers, the winner, and one test-set check.
+
+    `model` is the winner refit on all development rows. Your own model is never changed.
+    """
+
+    metric: str
+    trials: list[Trial] = field(default_factory=list)
+    baselines: dict = field(default_factory=dict)  # measures before and after each precondition
+    params: dict = field(default_factory=dict)  # parameter changes kept, on top of your model
+    removed: list[str] = field(default_factory=list)  # features removed
+    features: list[str] = field(default_factory=list)  # features the winner uses
+    test: dict = field(default_factory=dict)  # locked test scores: "original" and "final"
+    assumptions: list[str] = field(default_factory=list)
+    model_class: str = ""
+    model_params: dict = field(default_factory=dict)  # every parameter of the winner, as literals
+    model: object = field(default=None, repr=False, compare=False)
+
+    @property
+    def accepted(self) -> list[Trial]:
+        return [t for t in self.trials if t.decision == "accepted"]
+
+    def to_dict(self) -> dict:
+        data = {k: v for k, v in asdict(self).items() if k != "model"}
+        return data
+
+    def to_python(self) -> str:
+        """The winning pipeline as plain Python: the same model class, parameters and features."""
+        args = ",\n".join(f"    {k}={v!r}" for k, v in self.model_params.items())
+        lines = [
+            f"from xgboost import {self.model_class}",
+            "",
+            f"FEATURES = {self.features!r}",
+            "",
+            f"model = {self.model_class}(\n{args},\n)" if args else f"model = {self.model_class}()",
+            "model.fit(X_train[FEATURES], y_train)",
+        ]
+        return "\n".join(lines) + "\n"
+
+    def __str__(self) -> str:
+        metric = self.metric
+        names = {
+            "original": "Your model, refit on the folds",
+            "after_constraints": "After constraints",
+            "after_corrections": "After corrections you confirmed",
+        }
+        scores = [
+            f"{label}: validation {_score(metric, self.baselines[key]['validation'])}"
+            for key, label in names.items()
+            if key in self.baselines
+        ]
+        if self.trials:
+            final = self.trials[-1]
+            last = final.after if final.decision == "accepted" else final.before
+            if self.accepted:
+                scores.append(f"Final: validation {_score(metric, last['validation'])}")
+        steps = [f"{i}. {t}" for i, t in enumerate(self.trials, 1)] or ["Nothing to test."]
+        sections = {"Validation": scores, "Steps": steps}
+        if self.test:
+            sections["Locked test set"] = [
+                f"{label}: {_score(metric, self.test[key])}"
+                for key, label in (("original", "your original setup, refit"), ("final", "final"))
+            ]
+        sections["Assumptions"] = self.assumptions
+        lines = []
+        for title, items in sections.items():
+            if items:
+                lines += [title, *(f"  - {item}" for item in items)]
+        return "\n".join(lines)

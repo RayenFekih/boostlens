@@ -4,7 +4,7 @@ from boostlens.advisor import SuggestionError
 from boostlens.config import Settings
 from boostlens.lens import BoostLens, Constraints, Context
 from boostlens.llm import LLM, Completion, LLMError, OpenAICompatible
-from boostlens.report import Experiment, Finding, Plan, Rejected, Report
+from boostlens.report import Experiment, Finding, Plan, Rejected, Report, Result, Trial
 
 __all__ = [
     "LLM",
@@ -19,6 +19,8 @@ __all__ = [
     "Plan",
     "Rejected",
     "Report",
+    "Result",
     "Settings",
     "SuggestionError",
+    "Trial",
 ]
