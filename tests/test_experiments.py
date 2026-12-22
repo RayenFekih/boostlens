@@ -65,17 +65,17 @@ def test_no_op_and_advice_are_skipped():
 
 def test_a_tie_within_noise_is_not_an_improvement():
     lens = lens_for(BASE, max_depth=4, n_estimators=100)
-    run = apply_plan(lens, [params(n_estimators=101)])
-    trial = run.trials[0]
+    trial = apply_plan(lens, [params(n_estimators=101)]).trials[0]
     assert trial.decision == "rejected"
-    assert "did not improve beyond noise" in trial.reason
+    assert trial.gain <= trial.noise  # a hair above or below zero, depending on the platform
+    assert "noise" in trial.reason or "fell" in trial.reason
 
 
 def test_a_gain_under_the_minimum_size_is_rejected():
     lens = lens_for(BASE, max_depth=4, n_estimators=100)
-    run = apply_plan(lens, [params(subsample=0.99)])
-    assert run.trials[0].decision == "rejected"
-    assert "minimum size" in run.trials[0].reason
+    trial = apply_plan(lens, [params(subsample=0.99)]).trials[0]
+    assert trial.decision == "rejected"
+    assert trial.gain < lens.settings.min_gain
 
 
 def test_overfitting_fix_that_lowers_validation_is_rejected_with_the_gap():

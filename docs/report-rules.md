@@ -1,5 +1,8 @@
 # Where each line of the report comes from
 
+What `apply()` does with these findings (confirming a question with `invalid=`) is in
+[experiments.md](experiments.md).
+
 No LLM is involved in `diagnose()`. Every line is a sentence written in advance in the code. An `if`
 decides whether it appears, and the numbers are filled in.
 

@@ -7,8 +7,10 @@ tests them, and shows proof. It is not just another auto-tuner.
 ## Status
 Stage 1 (`diagnose()`) is done: inputs, splits, report, CI, and every check listed under Design,
 tried on AI4I, Diabetes 130 and Bike Sharing (`docs/datasets.md`). Stage 2 (`suggest()`) is done: client, advisor,
-validation (`docs/suggestions.md`), tried with both models on the six dataset cases. Next: plan
-stage 3, `apply()`.
+validation (`docs/suggestions.md`), tried with both models on the six dataset cases. Stage 3
+(`apply()`) is done: constraints and confirmed corrections first, then one noise rule
+(`docs/experiments.md`), a locked test check and `to_python()`, tried on the six cases. Next: plan
+stage 4, `auto()` and feature generation.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -16,7 +18,7 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
 `src/boostlens/`, with each module created in its stage (no empty stubs):
 `config.py` (all tunable numbers, `pydantic-settings`, `BOOSTLENS_*` variables), `lens.py`
 (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
-(prompt, JSON schema, validation), `experiments.py` (apply, undo, scoring, export, auto).
+(prompt, JSON schema, validation), `experiments.py` (apply, scoring, export; auto comes in stage 4).
 `tests/`, `benchmarks/datasets.py` (public datasets), `data/` (downloaded, gitignored).
 `docs/report-rules.md` maps every line of the report to its rule: update it with each new one.
 

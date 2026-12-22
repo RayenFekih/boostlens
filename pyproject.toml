@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-llm = ["openai>=1.40"]
+llm = ["openai>=1.58"]
 
 [dependency-groups]
 dev = [
