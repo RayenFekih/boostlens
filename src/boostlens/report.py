@@ -49,3 +49,56 @@ class Report:
             if items:
                 lines += [title, *(f"  - {item}" for item in items)]
         return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Experiment:
+    """One validated suggestion. Nothing is trained or changed until stage 3."""
+
+    kind: Literal["set_params", "drop_features", "advice"]
+    reason: str
+    params: dict = field(default_factory=dict)  # set_params
+    features: list[str] = field(default_factory=list)  # drop_features
+    text: str = ""  # advice
+
+    def __str__(self) -> str:
+        if self.kind == "set_params":
+            what = "Set " + ", ".join(f"{k}={v}" for k, v in self.params.items())
+        elif self.kind == "drop_features":
+            what = "Drop " + ", ".join(self.features)
+        else:
+            what = self.text
+        return f"{what}" + (f" -- {self.reason}" if self.reason and self.kind != "advice" else "")
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """A proposal that code refused, with the rule it broke."""
+
+    proposal: dict
+    reason: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What `suggest()` returns: ranked experiments, refused proposals and tokens used."""
+
+    experiments: list[Experiment] = field(default_factory=list)
+    rejected: list[Rejected] = field(default_factory=list)
+    usage: dict = field(default_factory=dict)  # prompt_tokens, completion_tokens, calls, ...
+
+    def __getitem__(self, index):
+        return self.experiments[index]
+
+    def __len__(self) -> int:
+        return len(self.experiments)
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def __str__(self) -> str:
+        lines = [f"{i}. {e}" for i, e in enumerate(self.experiments, 1)]
+        lines = lines or ["No suggestions."]
+        if self.rejected:
+            lines += ["Refused by code:", *(f"  - {r.reason}" for r in self.rejected)]
+        return "\n".join(lines)
