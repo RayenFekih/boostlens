@@ -18,6 +18,7 @@ decides whether it appears, and the numbers are filled in.
 | Always: a fitted model does not say which weights it was trained with | I don't know whether the model was trained with sample_weight, so refits use none. | `lens.py` |
 | Folds train on less than half of the rows you passed (on average) | Refits train on about N rows, fewer than the M you passed, so the train/validation gap can look larger than your model's. | `lens.py` |
 | The model has a `best_iteration` (it used early stopping) | The model used early stopping, so refits train exactly N rounds. | `lens.py` |
+| Neither a time nor a group column is set | Shift between training and validation rows was not checked: without a time or group column the folds are random, so they cannot differ. | `lens.py` |
 | Any setting differs from its default | Settings changed from their defaults: name=value. | `lens.py` |
 
 If `time_column` is set but `group_column` is not (or the reverse), only the missing one is stated.
@@ -43,6 +44,10 @@ Terms:
 | `duplicate_rows` | more than 1% of rows repeat another row in every column, target included | `diagnostics.py` |
 | `id_like_columns` | a feature without decimals is distinct on 95% or more of rows | `diagnostics.py` |
 | `excluded_features` | the model uses a feature listed in `constraints.exclude` | `diagnostics.py` |
+| `imbalance`, rare class | the rarer class is under 10% of rows (classification only; severity info) | `diagnostics.py` |
+| `imbalance`, accuracy | the above, and the metric is `accuracy` | `diagnostics.py` |
+| `imbalance`, small folds | a validation fold holds fewer than 20 rows of the rarer class | `diagnostics.py` |
+| `shift` | a small model tells training rows from validation rows with an AUC above the noise **and** 0.55. Only with a time or group column. It names the features whose value distributions differ most (KS distance for numbers, total variation for categories) | `diagnostics.py` |
 | `split_columns` | the model uses the time or group column as a feature | `lens.py` |
 | `test_set`, shared groups | your `X_test` has a group that is also in `X_train` | `lens.py` |
 | `test_set`, time order | your `X_test` starts before `X_train` ends | `lens.py` |
@@ -56,6 +61,7 @@ number of folds and the test shares are all in `src/boostlens/config.py`. Overri
 | Check | Question |
 |---|---|
 | `leakage` | Is 'feature' already known at the moment you make a prediction? (whole model: "Are 'a', 'b', 'c' all known...") |
+| `shift` | Do you expect 'a', 'b' to keep changing like this by time (or groups)? |
 | `split_columns` | Will 'column' carry any meaning for the rows you predict on? |
 
 The leakage checks always use AUC or R², whatever metric you chose.

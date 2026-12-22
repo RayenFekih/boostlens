@@ -16,6 +16,7 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from sklearn.metrics import get_scorer, r2_score, roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold, cross_val_predict
 from xgboost import DMatrix, XGBClassifier, XGBModel, XGBRegressor
 
 from boostlens.config import Settings
@@ -37,6 +38,10 @@ class Evidence:
     strength: float  # AUC or R² of the whole model in validation
     alone: dict[str, float]  # AUC or R² of each feature on its own
     contribution: dict[str, float]  # each feature's share of the validation predictions
+    minority_rows: list[int]  # rows of the rarer class in each validation fold (classifiers)
+    shift_by: str | None  # "time", "groups" or "time and groups"; None when folds are random
+    shift: np.ndarray | None  # per fold AUC of telling training rows from validation rows
+    shifted: dict[str, float]  # how different each feature is: 0 identical, 1 no overlap
     metric: str
     train: np.ndarray
     validation: np.ndarray
@@ -74,6 +79,9 @@ def collect(
     metric: str,
     classifier: bool,
     settings: Settings,
+    time_column: str | None = None,
+    group_column: str | None = None,
+    seed: int = 0,
 ) -> Evidence:
     X = data[features]
     template, fixed_rounds = _refit_template(model)
@@ -96,7 +104,16 @@ def collect(
         [scorer(_first_rounds(m, template, k), X_val, y_val) for k in rounds]
         for m, X_val, y_val in fitted
     ]
+    shift_by = " and ".join(
+        label for label, column in (("time", time_column), ("groups", group_column)) if column
+    )
+    shift = _shift(model, X, data, group_column, folds, settings, seed) if shift_by else None
+    rare = np.argmin(np.bincount(y.astype(int))) if classifier else None
     return Evidence(
+        minority_rows=[int((y[val] == rare).sum()) for _, val in folds] if classifier else [],
+        shift_by=shift_by or None,
+        shift=None if shift is None else shift[0],
+        shifted={} if shift is None else shift[1],
         data=data,
         y=y,
         features=features,
@@ -165,6 +182,66 @@ def _contributions(model: XGBModel, fitted, features: list[str]) -> dict[str, fl
         total += np.abs(values[:, :-1]).sum(axis=0)  # the last column is the bias
     share = total / total.sum() if total.sum() else total
     return dict(zip(features, share.tolist(), strict=True))
+
+
+def _shift(model, X, data, group_column, folds, settings: Settings, seed: int):
+    """Can a model tell training rows from validation rows? Returns AUC per fold and, for each
+    feature, how different its values are between them."""
+    rng = np.random.default_rng(seed)
+    groups = None if group_column is None else pd.factorize(data[group_column])[0]
+    small = XGBClassifier(
+        n_estimators=30,
+        max_depth=3,
+        enable_categorical=model.enable_categorical,
+        missing=model.missing,
+        n_jobs=model.n_jobs,
+    )
+    aucs, distance = [], np.zeros(X.shape[1])
+    for train, validation in folds:
+        rows = np.concatenate([train, validation])
+        origin = np.r_[np.zeros(len(train)), np.ones(len(validation))].astype(int)
+        if len(rows) > settings.shift_max_rows:
+            keep = np.sort(rng.choice(len(rows), settings.shift_max_rows, replace=False))
+            rows, origin = rows[keep], origin[keep]
+        # Rows of one group must stay together, or the model just memorises the groups.
+        inner = (
+            StratifiedKFold(settings.shift_inner_folds, shuffle=True, random_state=seed)
+            if groups is None
+            else StratifiedGroupKFold(settings.shift_inner_folds, shuffle=True, random_state=seed)
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            chance = cross_val_predict(
+                clone(small),
+                X.iloc[rows],
+                origin,
+                cv=inner,
+                groups=None if groups is None else groups[rows],
+                method="predict_proba",
+            )[:, 1]
+        aucs.append(roc_auc_score(origin, chance))
+        before, after = X.iloc[rows[origin == 0]], X.iloc[rows[origin == 1]]
+        distance += [_distance(before[name], after[name]) for name in X.columns]
+    mean = distance / len(folds)
+    return np.array(aucs), dict(zip(X.columns, mean.tolist(), strict=True))
+
+
+def _distance(before: pd.Series, after: pd.Series) -> float:
+    """Largest gap between the two value distributions (KS for numbers, total variation else)."""
+    missing = abs(before.isna().mean() - after.isna().mean())
+    before, after = before.dropna(), after.dropna()
+    if len(before) == 0 or len(after) == 0:
+        return float(missing)
+    if pd.api.types.is_numeric_dtype(before) and not pd.api.types.is_bool_dtype(before):
+        a, b = np.sort(before.to_numpy(float)), np.sort(after.to_numpy(float))
+        points = np.concatenate([a, b])
+        cdf_a = np.searchsorted(a, points, side="right") / len(a)
+        cdf_b = np.searchsorted(b, points, side="right") / len(b)
+        return float(max(np.abs(cdf_a - cdf_b).max(), missing))
+    share_a = before.astype(object).value_counts(normalize=True)
+    share_b = after.astype(object).value_counts(normalize=True)
+    gap = share_a.sub(share_b, fill_value=0).abs().sum() / 2
+    return float(max(gap, missing))
 
 
 def overfitting(e: Evidence) -> list[Finding]:
@@ -370,6 +447,69 @@ def id_like_columns(e: Evidence) -> list[Finding]:
     return findings
 
 
+def imbalance(e: Evidence) -> list[Finding]:
+    if not e.classifier:
+        return []
+    counts = np.bincount(e.y.astype(int))
+    share = float(counts.min() / counts.sum())
+    findings = []
+    if share < e.settings.imbalance_share:
+        findings.append(
+            Finding(
+                check="imbalance",
+                severity="info",
+                message=f"Only {share:.1%} of rows ({counts.min()} of {counts.sum()}) belong to "
+                "the rarer class.",
+                evidence={"share": share, "rows": int(counts.min())},
+            )
+        )
+        if e.metric == "accuracy":
+            findings.append(
+                Finding(
+                    check="imbalance",
+                    severity="warning",
+                    message=f"The metric is accuracy, but a guess that ignores the features "
+                    f"already scores {e.baseline.mean():.3f}, so it hardly rewards finding the "
+                    "rarer class.",
+                    evidence={"baseline": float(e.baseline.mean())},
+                )
+            )
+    if min(e.minority_rows) < e.settings.min_minority_rows:
+        findings.append(
+            Finding(
+                check="imbalance",
+                severity="warning",
+                message=f"A validation fold holds only {min(e.minority_rows)} rows of the rarer "
+                "class, so scores swing from fold to fold and small gains cannot be trusted.",
+                evidence={"minority_rows": e.minority_rows},
+            )
+        )
+    return findings
+
+
+def shift(e: Evidence) -> list[Finding]:
+    if e.shift is None:
+        return []
+    if not e.is_large(e.shift - 0.5, e.settings.shift_auc - 0.5):
+        return []
+    ranked = sorted(e.shifted, key=e.shifted.get, reverse=True)
+    names = [n for n in ranked[:3] if e.shifted[n] >= 0.5 * e.shifted[ranked[0]]]
+    top = ", ".join(f"'{name}'" for name in names)
+    later = "later rows" if e.shift_by == "time" else "the held-out rows"
+    return [
+        Finding(
+            check="shift",
+            severity="warning",
+            message=f"Validation rows look different from training rows: a model tells them apart "
+            f"with AUC {e.shift.mean():.2f} (0.5 is chance). The values that differ most are "
+            f"those of {top}. Scores on {later} may not match scores on the training period, and "
+            "the same may happen once the model is in use.",
+            evidence={"auc": float(e.shift.mean()), "features": names},
+            question=f"Do you expect {top} to keep changing like this by {e.shift_by}?",
+        )
+    ]
+
+
 def excluded_features(e: Evidence) -> list[Finding]:
     return [
         Finding(
@@ -393,4 +533,6 @@ CHECKS: list[Callable[[Evidence], list[Finding]]] = [
     duplicate_rows,
     id_like_columns,
     excluded_features,
+    imbalance,
+    shift,
 ]

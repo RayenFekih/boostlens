@@ -16,8 +16,8 @@ CONTEXTS = {
 }
 
 
-def diagnose(params, *, regression=False, context=None, seed=0, fit_kwargs=None, **options):
-    X, y = make_machines(seed=seed)
+def diagnose(params, *, regression=False, context=None, seed=0, n=2000, fit_kwargs=None, **options):
+    X, y = make_machines(n=n, seed=seed)
     if regression:
         y = X.temperature + X.vibration + make_machines(seed=seed + 100)[0].load
         model, metric = XGBRegressor(**params), "neg_root_mean_squared_error"
@@ -33,7 +33,9 @@ def found(report):
 
 @pytest.mark.parametrize("context", CONTEXTS.values(), ids=CONTEXTS)
 def test_healthy_classifier_is_left_alone(context):
-    assert found(diagnose(HEALTHY, context=context)) == set()
+    # Time and group together leave few rows per fold, so they need more data to stay quiet.
+    n = 6000 if context.time_column and context.group_column else 2000
+    assert found(diagnose(HEALTHY, context=context, n=n)) == set()
 
 
 def test_healthy_regressor_is_left_alone():
@@ -89,16 +91,16 @@ def test_bad_settings_are_rejected(values):
         Settings(**values)
 
 
-def diagnose_data(change, *, regression=False, context=None):
+def diagnose_data(change, *, regression=False, context=None, metric=None, n=2000):
     """Diagnose a healthy model on data that `change` has tampered with."""
-    X, y = make_machines()
+    X, y = make_machines(n=n)
     if regression:
         y = X.temperature + X.vibration + make_machines(seed=100)[0].load
     X, y = change(X, y)
     features = [c for c in X.columns if c not in ("timestamp", "machine_id")]
     estimator = XGBRegressor if regression else XGBClassifier
     model = estimator(**HEALTHY).fit(X[features], y)
-    metric = "neg_root_mean_squared_error" if regression else "roc_auc"
+    metric = metric or ("neg_root_mean_squared_error" if regression else "roc_auc")
     return BoostLens(model, X, y, metric, context=context).diagnose()
 
 
@@ -169,3 +171,61 @@ def test_categorical_features_and_missing_values_are_handled():
     features = [*FEATURES, "shift"]
     model = XGBClassifier(**HEALTHY, enable_categorical=True).fit(X[features], y)
     BoostLens(model, X, y, "roc_auc").diagnose()
+
+
+def rare_failures(X, y):
+    return X, (X.temperature + X.vibration + make_machines(seed=7)[0].load > 3.3).astype(int)
+
+
+def messages(report, check):
+    return [f.message for f in report.findings if f.check == check]
+
+
+def test_a_rare_class_is_reported():
+    report = diagnose_data(rare_failures, n=6000)
+    assert any("rarer class" in m for m in messages(report, "imbalance"))
+
+
+def test_accuracy_on_a_rare_class_is_warned_about():
+    report = diagnose_data(rare_failures, n=6000, metric="accuracy")
+    assert any("metric is accuracy" in m for m in messages(report, "imbalance"))
+    assert not any(
+        "metric is accuracy" in m
+        for m in messages(diagnose_data(rare_failures, n=6000), "imbalance")
+    )
+
+
+def test_too_few_rare_rows_per_fold_are_reported():
+    X, y = make_machines(n=300)
+    model = XGBClassifier(**HEALTHY).fit(X[FEATURES], y)
+    report = BoostLens(model, X, y, "roc_auc").diagnose()
+    assert any("holds only" in m for m in messages(report, "imbalance"))
+
+
+def drifting(X, y):
+    drift = pd.Series(range(len(X)), index=X.index) / len(X)
+    X = X.assign(temperature=X.temperature + 3 * drift)
+    return X, y
+
+
+def test_drift_over_time_is_found_and_named():
+    report = diagnose_data(drifting, context=CONTEXTS["time"])
+    finding = next(f for f in report.findings if f.check == "shift")
+    assert finding.evidence["features"][0] == "temperature"
+    assert report.questions
+
+
+def test_shift_is_skipped_and_stated_without_time_or_groups():
+    report = diagnose_data(drifting)
+    assert "shift" not in found(report)
+    assert any("Shift between" in a for a in report.assumptions)
+
+
+def test_machines_that_differ_from_each_other_are_not_a_shift():
+    """Groups land in training or validation at random, so they are not systematically different."""
+
+    def odd_machines(X, y):
+        odd = X.machine_id.str[1:].astype(int) % 2 == 1
+        return X.assign(temperature=X.temperature + 3 * odd), y
+
+    assert "shift" not in found(diagnose_data(odd_machines, context=CONTEXTS["group"]))

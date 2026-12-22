@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     conflict_spread: float = Field(1.0, ge=0)  # regression: target range, in standard deviations
     id_unique_share: float = Field(0.95, gt=0, le=1)  # distinct values in a non-decimal column
 
+    # Imbalance and shift
+    imbalance_share: float = Field(0.1, gt=0, lt=0.5)  # the rarer class is below this share
+    min_minority_rows: int = Field(20, ge=1)  # rarer-class rows in the smallest validation fold
+    shift_auc: float = Field(0.55, ge=0.5, le=1)  # a model separating train from validation rows
+    shift_inner_folds: int = Field(3, ge=2)
+    shift_max_rows: int = Field(20_000, ge=100)  # rows per fold used to look for shift
+
     curve_points: int = Field(25, ge=5)  # how many boosting rounds are scored along the way
     small_refit_share: float = Field(0.5, ge=0, le=1)  # warn when folds train on less than this
 

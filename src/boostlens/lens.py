@@ -130,6 +130,9 @@ class BoostLens:
             self.metric,
             self.classifier,
             self.settings,
+            self.context.time_column,
+            self.context.group_column,
+            self.random_state,
         )
         assumptions = [
             *self._assumptions,
@@ -140,6 +143,11 @@ class BoostLens:
             assumptions.append(
                 f"Refits train on about {refit_rows:.0f} rows, fewer than the {self._rows_given} "
                 "you passed, so the train/validation gap can look larger than your model's."
+            )
+        if evidence.shift is None:
+            assumptions.append(
+                "Shift between training and validation rows was not checked: without a time or "
+                "group column the folds are random, so they cannot differ."
             )
         if evidence.fixed_rounds:
             assumptions.append(
