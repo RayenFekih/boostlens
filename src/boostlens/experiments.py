@@ -14,11 +14,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
 from sklearn.base import clone
 from sklearn.metrics import get_scorer
 
 from boostlens.advisor import DEFAULTS, check_proposal
 from boostlens.diagnostics import refit_template
+from boostlens.features import FeatureSpec, add_columns
 from boostlens.report import Experiment, Plan, Report, Result, Trial
 
 if TYPE_CHECKING:
@@ -34,13 +36,38 @@ CORRECTABLE = {
 
 @dataclass
 class Config:
-    """A model setup: parameter changes on top of the user's model, and features removed."""
+    """A model setup: parameter changes on top of the user's model, features removed and added."""
 
     params: dict = field(default_factory=dict)
     removed: list[str] = field(default_factory=list)
+    added: list[FeatureSpec] = field(default_factory=list)
 
     def key(self) -> tuple:
-        return tuple(sorted(self.params.items())), tuple(sorted(self.removed))
+        return (
+            tuple(sorted(self.params.items())),
+            tuple(sorted(self.removed)),
+            frozenset(self.added),
+        )
+
+    def raw(self, lens: BoostLens) -> list[str]:
+        """The user's features still in use."""
+        return [f for f in lens.features if f not in self.removed]
+
+    def features(self, lens: BoostLens) -> list[str]:
+        """Every feature the model trains on: the user's still in use, then the new ones."""
+        return [*self.raw(lens), *(spec.name for spec in self.added)]
+
+    def rows(self, X: pd.DataFrame, lens: BoostLens) -> pd.DataFrame:
+        """The model's columns for the rows of X."""
+        return add_columns(X, self.added)[self.features(lens)]
+
+    def but(self, params=None, removed=(), added=None) -> Config:
+        """A copy with more parameter changes, more features removed, or new `added`."""
+        return Config(
+            {**self.params, **(params or {})},
+            [*self.removed, *removed],
+            list(self.added if added is None else added),
+        )
 
 
 @dataclass(frozen=True)
@@ -78,8 +105,7 @@ class Evaluator:
         key = config.key()
         if key not in self._cache:
             lens = self.lens
-            features = [f for f in lens.features if f not in config.removed]
-            X = lens._X[features]
+            X = config.rows(lens._X, lens)
             train, validation, sizes = [], [], []
             for fit_rows, held_out in lens._folds:
                 model = clone(self.template).set_params(**config.params)
@@ -88,7 +114,7 @@ class Evaluator:
                 validation.append(self.scorer(model, X.iloc[held_out], lens._y[held_out]))
                 sizes.append(len(model.get_booster().save_raw(raw_format="ubj")))
             self._cache[key] = Scores(
-                np.array(train), np.array(validation), float(np.mean(sizes)), len(features)
+                np.array(train), np.array(validation), float(np.mean(sizes)), X.shape[1]
             )
         return self._cache[key]
 
@@ -139,6 +165,8 @@ def judge(lens: BoostLens, best: Scores, candidate: Scores) -> tuple[bool, str, 
     minimum = settings.min_gain_relative * abs(base) if error else settings.min_gain
     now = float(candidate.validation.mean())
     moved = f"{_show(metric, base)} to {_show(metric, now)}"
+    if _show(metric, base) == _show(metric, now):  # too small to see in 4 digits
+        moved = f"by {abs(base - now):.2g} from {_show(metric, base)}"
     if gain > noise and gain > minimum:
         return (
             True,
@@ -245,6 +273,7 @@ def apply_plan(
                 question=question,
                 params=dict(candidate_config.params),
                 removed=list(candidate_config.removed),
+                added=[spec.name for spec in candidate_config.added],
                 before=measure(best),
                 after=measure(candidate),
                 fold_scores=[float(v) for v in candidate.validation],
@@ -262,7 +291,7 @@ def apply_plan(
             None,
             f"{', '.join(excluded)} in constraints.exclude, so the model may not use "
             f"{'it' if len(excluded) == 1 else 'them'}",
-            Config(dict(config.params), [*config.removed, *excluded]),
+            config.but(removed=excluded),
         )
         baselines["after_constraints"] = measure(best)
 
@@ -278,7 +307,7 @@ def apply_plan(
             question,
             f"{', '.join(names)} removed ({why}). Not judged by score; the new score is the "
             "honest baseline",
-            Config(dict(config.params), [*config.removed, *names]),
+            config.but(removed=names),
         )
     if invalid:
         baselines["after_corrections"] = measure(best)
@@ -296,6 +325,7 @@ def apply_plan(
                 experiment=experiment,
                 params=dict(config.params),
                 removed=list(config.removed),
+                added=[spec.name for spec in config.added],
                 before=measure(best),
             )
         )
@@ -309,6 +339,7 @@ def apply_plan(
                 experiment=experiment,
                 params=dict(config.params),
                 removed=list(config.removed),
+                added=[spec.name for spec in config.added],
                 before=measure(best),
                 **fields,
             )
@@ -322,13 +353,26 @@ def apply_plan(
         if experiment.kind == "advice":
             skipped(experiment, "advice cannot be tested")
             continue
-        remaining = [f for f in lens.features if f not in config.removed]
+        remaining = config.features(lens)
+        columns = lens._columns(config.raw(lens), config.added)
         if experiment.kind == "drop_features":
-            new = [n for n in experiment.features if n not in config.removed]
+            new = [n for n in experiment.features if n in remaining]
             if not new:
                 skipped(experiment, "already removed")
                 continue
             proposal = {"kind": "drop_features", "reason": experiment.reason, "features": new}
+        elif experiment.kind == "add_feature":
+            spec = experiment.feature
+            if spec in config.added:
+                skipped(experiment, "already added")
+                continue
+            proposal = {
+                "kind": "add_feature",
+                "reason": experiment.reason,
+                "op": spec.op,
+                "inputs": list(spec.inputs),
+                "part": spec.part,
+            }
         else:
             changed = {
                 name: value
@@ -340,14 +384,20 @@ def apply_plan(
                 continue
             proposal = {"kind": "set_params", "reason": experiment.reason, "params": changed}
         try:
-            check_proposal(proposal, remaining, context, lens.classifier)
+            check_proposal(proposal, remaining, context, lens.classifier, columns)
         except ValueError as error:
             rejected(experiment, str(error))
             continue
-        if experiment.kind == "drop_features":
-            candidate_config = Config(dict(config.params), [*config.removed, *new])
+        if experiment.kind == "drop_features":  # a new feature is dropped by removing its spec
+            names = {spec.name for spec in config.added}
+            candidate_config = config.but(
+                removed=[n for n in new if n not in names],
+                added=[spec for spec in config.added if spec.name not in new],
+            )
+        elif experiment.kind == "add_feature":
+            candidate_config = config.but(added=[*config.added, spec])
         else:
-            candidate_config = Config({**config.params, **changed}, list(config.removed))
+            candidate_config = config.but(params=changed)
         candidate = evaluator.score(candidate_config)
         shared = dict(
             after=measure(candidate),
@@ -389,6 +439,7 @@ def apply_plan(
                 experiment=experiment,
                 params=dict(candidate_config.params),
                 removed=list(candidate_config.removed),
+                added=[spec.name for spec in candidate_config.added],
                 before=measure(best),
                 trade=line,
                 **shared,
@@ -435,18 +486,11 @@ def finish(lens: BoostLens, run: Run) -> Result:
     The locked test set is used here once and never decides anything.
     """
     evaluator, config = run.evaluator, run.config
-    features = [f for f in lens.features if f not in config.removed]
-
-    def fit(setup: Config):
-        used = [f for f in lens.features if f not in setup.removed]
-        model = clone(evaluator.template).set_params(**setup.params)
-        model.fit(lens._X[used], lens._y, verbose=False)
-        return model, used
-
     test = {}
     for key, setup in (("original", Config()), ("final", config)):
-        model, used = fit(setup)
-        test[key] = float(evaluator.scorer(model, lens._X_test[used], lens._y_test))
+        model = clone(evaluator.template).set_params(**setup.params)
+        model.fit(setup.rows(lens._X, lens), lens._y, verbose=False)
+        test[key] = float(evaluator.scorer(model, setup.rows(lens._X_test, lens), lens._y_test))
         if key == "final":
             winner = model
     assumptions = [
@@ -460,7 +504,8 @@ def finish(lens: BoostLens, run: Run) -> Result:
         baselines=run.baselines,
         params=dict(config.params),
         removed=list(config.removed),
-        features=features,
+        features=config.features(lens),
+        added=list(config.added),
         test=test,
         assumptions=assumptions,
         model_class=type(winner).__name__,

@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from boostlens.features import BINARY, Columns, check_feature
 from boostlens.llm import LLM, Completion
 from boostlens.report import Experiment, Plan, Rejected, Report
 
@@ -68,7 +69,8 @@ DEFAULTS = {
 }
 
 
-def _system_prompt(classifier: bool) -> str:
+def _system_prompt(classifier: bool, max_added: int = 5) -> str:
+    binary = "|".join(BINARY)
     allowed = "\n".join(
         f"  - {name}: {'integer' if integer else 'number'} from {low:g} to {high:g} "
         f"(XGBoost default {DEFAULTS[name]})"
@@ -89,8 +91,10 @@ The summary:
 - task, rows, features: what the model predicts and its column names. model_class and \
 model_params: the user's model and the parameters set on it; a parameter that is absent has the \
 XGBoost default.
-- context: what the user told us (description, priority, constraints, what columns mean). \
-Honor priority and constraints.
+- context: what the user told us (description, what the target means, priority, constraints, \
+what columns mean). Honor priority and constraints.
+- feature_types: which features are numeric and which categorical. dateparts_allowed: the parts \
+of the time column that a new feature may use (absent when there is none).
 - scores: from cross-validation on the training data. Higher is better, so error metrics are \
 negative. baseline is the score of a guess that ignores every feature.
 - findings: severity problem, warning or info. check names what was tested: overfitting (train \
@@ -117,6 +121,9 @@ Reply with one JSON object and nothing else:
 List at most {MAX_SUGGESTIONS} suggestions, best first. Each is one of:
   {{"kind": "set_params", "reason": "...", "params": {{"<name>": <number>}}}}
   {{"kind": "drop_features", "reason": "...", "features": ["<feature name>"]}}
+  {{"kind": "add_feature", "reason": "...", "op": "{binary}", "inputs": ["<a>", "<b>"]}}
+  {{"kind": "add_feature", "reason": "...", "op": "datepart", "inputs": ["<time column>"], \
+"part": "<one of dateparts_allowed>"}}
   {{"kind": "advice", "text": "..."}}
 A reason says what the change adds beyond the finding and what result would show it worked, in \
 at most two sentences.
@@ -126,8 +133,18 @@ Rules:
 {allowed}
 - drop_features may only name features listed in the summary, never one in constraints.keep, \
 and must leave at least half of the features.
+- add_feature builds a new column from two numeric features: ratio (a / b), difference \
+(a - b), product (a * b) or sum (a + b); or takes a cyclic part of the time column (hour for \
+daily patterns, dayofweek for weekly ones, weekofyear or month for yearly seasonality). Code \
+computes it and names it. Propose one only when context.description, context.target or \
+context.feature_descriptions give a reason the combination means something in the domain (for \
+example, torque times rotational speed is mechanical power), and say that reason. With column \
+names only and no descriptions, propose one only when the names make the meaning plain. Trees \
+already handle any monotone change of a single column, so there is nothing to gain from log, \
+square or scaling. At most {max_added} new features in total.
 - Use advice for anything else, such as a question to answer, a way to evaluate, or a feature \
-idea. Never suggest scaling or normalizing features: tree boosters do not need it.
+idea add_feature cannot express. Never suggest scaling or normalizing features: tree boosters do \
+not need it.
 - If context.priority or context.constraints apply, respect them. If something in the findings \
 needs the user's answer first, say that in advice."""
 
@@ -140,10 +157,12 @@ def build_summary(
     model_params: dict,
     classifier: bool,
     n_rows: int,
+    columns: Columns | None = None,
 ) -> dict:
     """The only thing sent to the model. See docs/suggestions.md for every field."""
     ctx = {
         "description": context.description,
+        "target": context.target,
         "time_column": context.time_column,
         "group_column": context.group_column,
         "feature_descriptions": dict(context.feature_descriptions),
@@ -158,6 +177,7 @@ def build_summary(
         "rows": n_rows,
         "features": features,
         "context": {k: v for k, v in ctx.items() if v},
+        **_types(features, columns),
         "model_class": model_class,
         "model_params": {k: v for k, v in model_params.items() if k in PARAMS and v is not None},
         "scores": report.scores,
@@ -173,6 +193,21 @@ def build_summary(
         ],
         "assumptions": report.assumptions,
     }
+
+
+def _types(features: list[str], columns: Columns | None) -> dict:
+    """Which features are numeric, and which date parts a new feature may use. No values."""
+    if columns is None:
+        return {}
+    types = {
+        "feature_types": {
+            "numeric": [f for f in features if f in columns.numeric],
+            "categorical": [f for f in features if f in columns.categorical],
+        }
+    }
+    if columns.dateparts:
+        types["dateparts_allowed"] = columns.dateparts
+    return types
 
 
 @dataclass(frozen=True)
@@ -198,8 +233,10 @@ class Request:
         )
 
 
-def build_request(summary: dict, classifier: bool) -> Request:
-    return Request(_system_prompt(classifier), json.dumps(summary, indent=1, default=str))
+def build_request(summary: dict, classifier: bool, max_added: int = 5) -> Request:
+    return Request(
+        _system_prompt(classifier, max_added), json.dumps(summary, indent=1, default=str)
+    )
 
 
 def parse_answer(text: str) -> list:
@@ -224,8 +261,13 @@ def _number(value, integer: bool):
     return float(value)
 
 
-def check_proposal(item, features: list[str], context: Context, classifier: bool) -> Experiment:
-    """Turn one proposal into an Experiment, or raise ValueError with the rule it broke."""
+def check_proposal(
+    item, features: list[str], context: Context, classifier: bool, columns: Columns | None = None
+) -> Experiment:
+    """Turn one proposal into an Experiment, or raise ValueError with the rule it broke.
+
+    `columns` describes the current setup; without it, new features are refused.
+    """
     if not isinstance(item, dict):
         raise ValueError("a suggestion must be a JSON object")
     kind = item.get("kind")
@@ -260,6 +302,12 @@ def check_proposal(item, features: list[str], context: Context, classifier: bool
             raise ValueError("dropping these would leave fewer than half of the features")
         _no_scaling(reason)
         return Experiment("drop_features", reason, features=names)
+    if kind == "add_feature":
+        if columns is None:
+            raise ValueError("new features cannot be checked here")
+        spec = check_feature(item, columns)
+        _no_scaling(reason)
+        return Experiment("add_feature", reason, feature=spec)
     if kind == "advice":
         text = str(item.get("text") or "").strip()[:MAX_TEXT]
         if not text:
@@ -275,14 +323,18 @@ def _no_scaling(text: str) -> None:
 
 
 def validate(
-    proposals: list, features: list[str], context: Context, classifier: bool
+    proposals: list,
+    features: list[str],
+    context: Context,
+    classifier: bool,
+    columns: Columns | None = None,
 ) -> tuple[list[Experiment], list[Rejected]]:
     """Keep the acceptable proposals in the model's order; record why the others were refused."""
     accepted, rejected, seen = [], [], set()
     for item in proposals:
         shown = item if isinstance(item, dict) else {"value": repr(item)[:100]}
         try:
-            experiment = check_proposal(item, features, context, classifier)
+            experiment = check_proposal(item, features, context, classifier, columns)
         except ValueError as error:
             rejected.append(Rejected(shown, str(error)))
             continue
@@ -291,6 +343,7 @@ def validate(
             json.dumps(experiment.params, sort_keys=True),
             tuple(sorted(experiment.features)),
             experiment.text.lower(),
+            experiment.feature,
         )
         if key in seen:
             rejected.append(Rejected(shown, "duplicate of an earlier suggestion"))
@@ -299,14 +352,21 @@ def validate(
         else:
             seen.add(key)
             accepted.append(experiment)
+            if experiment.feature is not None:  # later proposals count it as already added
+                columns = columns.with_added(experiment.feature)
     return accepted, rejected
 
 
 def advise(
-    llm: LLM, summary: dict, features: list[str], context: Context, classifier: bool
+    llm: LLM,
+    summary: dict,
+    features: list[str],
+    context: Context,
+    classifier: bool,
+    columns: Columns | None = None,
 ) -> Plan:
     """Ask once; if the answer is not usable JSON, ask once more; then give up."""
-    request = build_request(summary, classifier)
+    request = build_request(summary, classifier, columns.max_added if columns else 5)
     answers: list[str] = []
     usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0}
     problem = ""
@@ -328,6 +388,6 @@ def advise(
         except ValueError as error:
             problem = str(error)
             continue
-        experiments, rejected = validate(proposals, features, context, classifier)
+        experiments, rejected = validate(proposals, features, context, classifier, columns)
         return Plan(experiments, rejected, usage)
     raise SuggestionError(f"No usable answer after 2 tries: {problem}.", answers, usage)

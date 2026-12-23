@@ -3,6 +3,10 @@
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+import pandas as pd
+
+from boostlens.features import FeatureSpec, add_columns
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -53,19 +57,22 @@ class Report:
 
 @dataclass(frozen=True)
 class Experiment:
-    """One validated suggestion. Nothing is trained or changed until stage 3."""
+    """One validated suggestion. Nothing is trained or changed until `apply()` tests it."""
 
-    kind: Literal["set_params", "drop_features", "advice"]
+    kind: Literal["set_params", "drop_features", "add_feature", "advice"]
     reason: str
     params: dict = field(default_factory=dict)  # set_params
     features: list[str] = field(default_factory=list)  # drop_features
     text: str = ""  # advice
+    feature: FeatureSpec | None = None  # add_feature
 
     def __str__(self) -> str:
         if self.kind == "set_params":
             what = "Set " + ", ".join(f"{k}={v}" for k, v in self.params.items())
         elif self.kind == "drop_features":
             what = "Drop " + ", ".join(self.features)
+        elif self.kind == "add_feature":
+            what = f"Add {self.feature}"
         else:
             what = self.text
         return f"{what}" + (f" -- {self.reason}" if self.reason and self.kind != "advice" else "")
@@ -121,6 +128,7 @@ class Trial:
     question: str | None = None  # the question that finding asked
     params: dict = field(default_factory=dict)  # parameter changes in force after this step
     removed: list[str] = field(default_factory=list)  # features removed after this step
+    added: list[str] = field(default_factory=list)  # new features in the setup after this step
     before: dict = field(default_factory=dict)  # measures of the best configuration before
     after: dict = field(default_factory=dict)  # measures of this candidate
     fold_scores: list[float] = field(default_factory=list)  # candidate, validation, per fold
@@ -152,7 +160,8 @@ class Result:
     baselines: dict = field(default_factory=dict)  # measures before and after each precondition
     params: dict = field(default_factory=dict)  # parameter changes kept, on top of your model
     removed: list[str] = field(default_factory=list)  # features removed
-    features: list[str] = field(default_factory=list)  # features the winner uses
+    features: list[str] = field(default_factory=list)  # features the winner uses, new ones last
+    added: list[FeatureSpec] = field(default_factory=list)  # new features, built from your columns
     test: dict = field(default_factory=dict)  # locked test scores: "original" and "final"
     assumptions: list[str] = field(default_factory=list)
     model_class: str = ""
@@ -167,17 +176,35 @@ class Result:
         data = {k: v for k, v in asdict(self).items() if k != "model"}
         return data
 
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
+        """The columns `model` expects, new features included, for rows shaped like X_train."""
+        return add_columns(X, self.added)[self.features]
+
     def to_python(self) -> str:
-        """The winning pipeline as plain Python: the same model class, parameters and features."""
+        """The winning pipeline as plain Python: new features, model class, parameters, features."""
         args = ",\n".join(f"    {k}={v!r}" for k, v in self.model_params.items())
-        lines = [
-            f"from xgboost import {self.model_class}",
-            "",
+        lines = []
+        if self.added:
+            lines += ["import pandas as pd", ""]
+        lines += [f"from xgboost import {self.model_class}", ""]
+        if self.added:
+            lines += [
+                "",
+                "def add_features(df):",
+                "    df = df.copy()",
+                *(f"    {spec.code()}" for spec in self.added),
+                "    return df",
+                "",
+                "",
+            ]
+        lines += [
             f"FEATURES = {self.features!r}",
             "",
             f"model = {self.model_class}(\n{args},\n)" if args else f"model = {self.model_class}()",
-            "model.fit(X_train[FEATURES], y_train)",
         ]
+        if self.added:
+            lines.append("X_train = add_features(X_train)")
+        lines.append("model.fit(X_train[FEATURES], y_train)")
         return "\n".join(lines) + "\n"
 
     def __str__(self) -> str:

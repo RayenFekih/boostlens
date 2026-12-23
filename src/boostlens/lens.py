@@ -20,6 +20,7 @@ from boostlens.advisor import Request, SuggestionError, advise, build_request, b
 from boostlens.config import Settings
 from boostlens.diagnostics import CHECKS, collect
 from boostlens.experiments import apply_plan, finish
+from boostlens.features import Columns
 from boostlens.llm import LLM, OpenAICompatible
 from boostlens.report import Experiment, Finding, Plan, Report, Result
 
@@ -45,6 +46,7 @@ class Context:
     feature_descriptions: dict[str, str] = field(default_factory=dict)
     priority: str | None = None
     constraints: Constraints = field(default_factory=Constraints)
+    target: str | None = None  # what the target means, e.g. "1 if the machine failed"
 
 
 class BoostLens:
@@ -149,6 +151,10 @@ class BoostLens:
             *self._assumptions,
             "I don't know whether the model was trained with sample_weight, so refits use none.",
         ]
+        if not self.context.feature_descriptions:
+            assumptions.append(
+                "No feature descriptions given, so feature ideas can only rely on column names."
+            )
         refit_rows = np.mean([len(train) for train, _ in self._folds])
         if refit_rows < self.settings.small_refit_share * self._rows_given:
             assumptions.append(
@@ -202,14 +208,25 @@ class BoostLens:
             self.model.get_params(),
             self.classifier,
             self._rows_given,
+            columns := self._columns(),
         )
         if dry_run:
-            return build_request(summary, self.classifier)
+            return build_request(summary, self.classifier, columns.max_added)
         if self.llm is None:
             raise SuggestionError(
                 "No LLM configured: pass llm='<model name>' or an object with complete().", [], {}
             )
-        return advise(self.llm, summary, self.features, self.context, self.classifier)
+        return advise(self.llm, summary, self.features, self.context, self.classifier, columns)
+
+    def _columns(self, features=None, added=()) -> Columns:
+        """What a new feature may be built from: the current features, before any is added."""
+        return Columns.of(
+            self._X,
+            self.features if features is None else features,
+            self.context.time_column,
+            self.settings.max_features_added,
+            added,
+        )
 
     def apply(
         self,

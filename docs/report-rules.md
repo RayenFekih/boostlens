@@ -19,6 +19,7 @@ decides whether it appears, and the numbers are filled in.
 | No `X_test`, and some rows fit neither side (happens with time **and** group) | Respecting time and groups leaves N rows out of training and test. | `lens.py` |
 | Both `time_column` and `group_column` are set | Each validation fold trains on about N and validates on about M of the R remaining rows. | `lens.py` |
 | Always: a fitted model does not say which weights it was trained with | I don't know whether the model was trained with sample_weight, so refits use none. | `lens.py` |
+| `context.feature_descriptions` is empty | No feature descriptions given, so feature ideas can only rely on column names. | `lens.py` |
 | Folds train on less than half of the rows you passed (on average) | Refits train on about N rows, fewer than the M you passed, so the train/validation gap can look larger than your model's. | `lens.py` |
 | The model has a `best_iteration` (it used early stopping) | The model used early stopping, so refits train exactly N rounds. | `lens.py` |
 | Neither a time nor a group column is set | Shift between training and validation rows was not checked: without a time or group column the folds are random, so they cannot differ. | `lens.py` |
