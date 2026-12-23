@@ -19,10 +19,10 @@ from xgboost import XGBClassifier, XGBRegressor
 from boostlens.advisor import Request, SuggestionError, advise, build_request, build_summary
 from boostlens.config import Settings
 from boostlens.diagnostics import CHECKS, collect
-from boostlens.experiments import apply_plan, finish
+from boostlens.experiments import apply_plan, auto_run, finish
 from boostlens.features import Columns
 from boostlens.llm import LLM, OpenAICompatible
-from boostlens.report import Experiment, Finding, Plan, Report, Result
+from boostlens.report import Estimate, Experiment, Finding, Plan, Report, Result
 
 Split = tuple[np.ndarray, np.ndarray]  # positions of (training rows, held-out rows)
 
@@ -72,6 +72,7 @@ class BoostLens:
     ):
         self.llm = OpenAICompatible(model=llm) if isinstance(llm, str) else llm
         self._report: Report | None = None
+        self._added: tuple = ()  # new features among the model's features (auto() rounds)
         self.context = context or Context()
         self.settings = settings or Settings()
         self.model = model
@@ -199,6 +200,9 @@ class BoostLens:
         never rows or the test set. `dry_run=True` returns the exact request and sends nothing.
         Nothing is trained or changed.
         """
+        return self._ask(dry_run=dry_run)
+
+    def _ask(self, tried: list[dict] | None = None, dry_run: bool = False) -> Plan | Request:
         report = self._report or self.diagnose()
         summary = build_summary(
             report,
@@ -210,6 +214,8 @@ class BoostLens:
             self._rows_given,
             columns := self._columns(),
         )
+        if tried:
+            summary["tried"] = tried
         if dry_run:
             return build_request(summary, self.classifier, columns.max_added)
         if self.llm is None:
@@ -218,14 +224,18 @@ class BoostLens:
             )
         return advise(self.llm, summary, self.features, self.context, self.classifier, columns)
 
-    def _columns(self, features=None, added=()) -> Columns:
-        """What a new feature may be built from: the current features, before any is added."""
+    def _columns(self, features=None, added=None) -> Columns:
+        """What a new feature may be built from. By default: the lens's own features.
+
+        In `auto()` a lens of the current setup holds new features as columns; they are listed as
+        `added`, never as inputs for another new feature.
+        """
+        added = self._added if added is None else added
+        if features is None:
+            new = {spec.name for spec in added}
+            features = [f for f in self.features if f not in new]
         return Columns.of(
-            self._X,
-            self.features if features is None else features,
-            self.context.time_column,
-            self.settings.max_features_added,
-            added,
+            self._X, features, self.context.time_column, self.settings.max_features_added, added
         )
 
     def apply(
@@ -244,6 +254,34 @@ class BoostLens:
         """
         run = apply_plan(self, list(experiments), list(invalid), max_seconds)
         return finish(self, run)
+
+    def auto(
+        self,
+        *,
+        invalid: Sequence[str] = (),
+        budget_trials: int = 50,
+        max_rounds: int = 3,
+        max_cost_usd: float | None = None,
+        max_seconds: float | None = None,
+        dry_run: bool = False,
+    ) -> Result | Estimate:
+        """Diagnose, suggest and apply in rounds, each on the best setup so far.
+
+        Stops when a round keeps nothing, or at `max_rounds`, `budget_trials` (experiments trained),
+        `max_seconds`, or before a call that could pass `max_cost_usd` (default
+        `Settings.auto_max_cost_usd`; prices are read as USD). `invalid` is as in `apply()`: only
+        you can confirm a leak, so unanswered questions are listed on the result.
+        `dry_run=True` returns the worst-case estimate and sends nothing.
+        """
+        return auto_run(
+            self,
+            list(invalid),
+            budget_trials,
+            max_rounds,
+            self.settings.auto_max_cost_usd if max_cost_usd is None else max_cost_usd,
+            max_seconds,
+            dry_run,
+        )
 
     def _split_column_findings(self) -> list[Finding]:
         columns = [self.context.time_column, self.context.group_column]

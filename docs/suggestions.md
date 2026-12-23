@@ -16,7 +16,8 @@ XGBoost defaults, and that it should build on the findings instead of repeating 
 | `rows` | number of rows given | no |
 | `features` | the model's column names | yes, names can reveal the domain |
 | `context` | what you put in `Context`: description, `target` (what the target means), time and group column names, `feature_descriptions`, `priority`, `constraints.keep` and `.exclude`. Empty fields are left out | yes, it is free text you wrote |
-| `feature_types` | which of the model's features are numeric and which categorical | names only |
+| `feature_types` | which of the model's features are numeric and which categorical, and (in `auto()`) which are new | names only |
+| `tried` | `auto()` rounds after the first: up to 15 changes already tested, each with its decision and gain (or the rule that refused it) | names only |
 | `dateparts_allowed` | the date parts a new feature may take from the time column (only when it holds datetimes) | no |
 | `model_class` | `XGBClassifier` or `XGBRegressor` | no |
 | `model_params` | your model's values for the allowed parameters below, when set | no |

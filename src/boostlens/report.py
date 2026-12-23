@@ -66,16 +66,20 @@ class Experiment:
     text: str = ""  # advice
     feature: FeatureSpec | None = None  # add_feature
 
-    def __str__(self) -> str:
+    @property
+    def what(self) -> str:
+        """The change itself, without its reason."""
         if self.kind == "set_params":
-            what = "Set " + ", ".join(f"{k}={v}" for k, v in self.params.items())
-        elif self.kind == "drop_features":
-            what = "Drop " + ", ".join(self.features)
-        elif self.kind == "add_feature":
-            what = f"Add {self.feature}"
-        else:
-            what = self.text
-        return f"{what}" + (f" -- {self.reason}" if self.reason and self.kind != "advice" else "")
+            return "Set " + ", ".join(f"{k}={v}" for k, v in self.params.items())
+        if self.kind == "drop_features":
+            return "Drop " + ", ".join(self.features)
+        if self.kind == "add_feature":
+            return f"Add {self.feature}"
+        return self.text
+
+    def __str__(self) -> str:
+        reason = f" -- {self.reason}" if self.reason and self.kind != "advice" else ""
+        return self.what + reason
 
 
 @dataclass(frozen=True)
@@ -136,6 +140,7 @@ class Trial:
     noise: float | None = None  # noise_multiplier times the spread of the per-fold gains
     trade: str | None = None  # what was given up, when accepted at a lower score
     seconds: float = 0.0
+    round: int = 0  # the auto() round that proposed it; 0 for apply() and preconditions
 
     def __str__(self) -> str:
         what = str(self.experiment) if self.experiment else ", ".join(self.features)
@@ -167,6 +172,11 @@ class Result:
     model_class: str = ""
     model_params: dict = field(default_factory=dict)  # every parameter of the winner, as literals
     model: object = field(default=None, repr=False, compare=False)
+    # auto() only
+    rounds: list[dict] = field(default_factory=list)  # tokens, cost and counts per round
+    stopped: str | None = None  # why the loop ended
+    cost_usd: float | None = None  # LLM cost of the whole run; None when prices are not set
+    open_questions: list[str] = field(default_factory=list)  # unanswered, about features in use
 
     @property
     def accepted(self) -> list[Trial]:
@@ -226,6 +236,15 @@ class Result:
                 scores.append(f"Final: validation {_score(metric, last['validation'])}")
         steps = [f"{i}. {t}" for i, t in enumerate(self.trials, 1)] or ["Nothing to test."]
         sections = {"Validation": scores, "Steps": steps}
+        if self.rounds or self.stopped:
+            cost = "unknown cost" if self.cost_usd is None else f"{self.cost_usd:.4f} USD"
+            sections["Rounds"] = [
+                f"{r['round']}: {r['prompt_tokens']} tokens in, {r['completion_tokens']} out; "
+                f"{r['proposed']} proposed, {r['refused']} refused by code, {r['accepted']} kept"
+                for r in self.rounds
+            ] + [f"Stopped: {self.stopped}. In total {cost}."]
+        if self.open_questions:
+            sections["Unanswered, so the score may be inflated"] = self.open_questions
         if self.test:
             sections["Locked test set"] = [
                 f"{label}: {_score(metric, self.test[key])}"
@@ -237,3 +256,29 @@ class Result:
             if items:
                 lines += [title, *(f"  - {item}" for item in items)]
         return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class Estimate:
+    """What `auto(dry_run=True)` returns: the worst case, before anything is sent."""
+
+    rounds: int
+    input_tokens: int  # rough, for the first call; later calls add the tried changes
+    output_tokens: int  # the most one answer may use
+    calls: int  # worst case: an unusable answer is asked again once
+    cost_usd: float | None  # None when prices are not set
+    max_cost_usd: float
+    refits: int  # at most: trial budget times folds
+
+    def __str__(self) -> str:
+        cost = (
+            "unknown (no prices set)"
+            if self.cost_usd is None
+            else f"at most {self.cost_usd:.4f} USD (prices read as USD per million tokens)"
+        )
+        return (
+            f"Up to {self.rounds} rounds, {self.calls} LLM calls of about {self.input_tokens} "
+            f"tokens in and at most {self.output_tokens} out each. Cost: {cost}; the run stops "
+            f"before a call that could pass max_cost_usd={self.max_cost_usd:g}. Up to "
+            f"{self.refits} local refits. Nothing was sent."
+        )

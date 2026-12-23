@@ -18,10 +18,10 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.metrics import get_scorer
 
-from boostlens.advisor import DEFAULTS, check_proposal
+from boostlens.advisor import DEFAULTS, SuggestionError, check_proposal
 from boostlens.diagnostics import refit_template
 from boostlens.features import FeatureSpec, add_columns
-from boostlens.report import Experiment, Plan, Report, Result, Trial
+from boostlens.report import Estimate, Experiment, Plan, Report, Result, Trial
 
 if TYPE_CHECKING:
     from boostlens.lens import BoostLens
@@ -80,13 +80,19 @@ class Scores:
 
 @dataclass
 class Run:
-    """What `apply_plan` found. `BoostLens.apply()` turns it into a `Result`."""
+    """The state of one `apply()` or `auto()` session. `finish()` turns it into a `Result`."""
 
     config: Config
     trials: list[Trial]
     baselines: dict  # measures before and after each precondition
     assumptions: list[str]
     evaluator: Evaluator
+    best: Scores | None = None  # scores of `config`
+    flagged: dict = field(default_factory=dict)  # correctable features in the first report
+    constants: set = field(default_factory=set)  # constant columns in the first report
+    over: bool = False  # the setup is still over max_model_bytes
+    tested: int = 0  # experiments trained and judged
+    seconds: float | None = None  # the time limit, for messages
 
 
 class Evaluator:
@@ -231,16 +237,8 @@ def _check_invalid(lens: BoostLens, invalid: list[str], flagged: dict) -> None:
         )
 
 
-def apply_plan(
-    lens: BoostLens,
-    experiments: Plan | list[Experiment],
-    invalid: list[str] | tuple = (),
-    max_seconds: float | None = None,
-) -> Run:
-    """Constraints, then corrections, then each experiment in order. Never touches the test set."""
-    started = time.monotonic()
-    seconds = lens.settings.max_seconds if max_seconds is None else max_seconds
-    items = list(experiments.experiments if isinstance(experiments, Plan) else experiments)
+def begin(lens: BoostLens, invalid: list[str] | tuple = ()) -> Run:
+    """Measure the user's setup, then apply constraints and confirmed corrections, in that order."""
     invalid = list(dict.fromkeys(invalid))
     report = lens._report or lens.diagnose()
     flagged = _flagged(report)
@@ -251,19 +249,17 @@ def apply_plan(
         if f.check == "constant_columns"
         for name in f.evidence["features"]
     }
-    context, metric = lens.context, lens.metric
     evaluator = Evaluator(lens)
-    config = Config()
-    best = evaluator.score(config)
-    baselines = {"original": measure(best)}
-    trials: list[Trial] = []
+    run = Run(Config(), [], {}, [], evaluator, flagged=flagged, constants=constants)
+    run.best = evaluator.score(run.config)
+    run.baselines["original"] = measure(run.best)
+    context, metric = lens.context, lens.metric
 
     def step(kind, features, finding, question, reason, candidate_config):
-        nonlocal best, config
         candidate = evaluator.score(candidate_config)
         if candidate.n_features == 0:
             raise ValueError("Nothing would be left of the model's features.")
-        trials.append(
+        run.trials.append(
             Trial(
                 kind=kind,
                 decision="accepted",
@@ -274,13 +270,13 @@ def apply_plan(
                 params=dict(candidate_config.params),
                 removed=list(candidate_config.removed),
                 added=[spec.name for spec in candidate_config.added],
-                before=measure(best),
+                before=measure(run.best),
                 after=measure(candidate),
                 fold_scores=[float(v) for v in candidate.validation],
-                trade=trade(metric, best, candidate),
+                trade=trade(metric, run.best, candidate),
             )
         )
-        best, config = candidate, candidate_config
+        run.best, run.config = candidate, candidate_config
 
     excluded = [f for f in context.constraints.exclude if f in lens.features]
     if excluded:
@@ -291,9 +287,9 @@ def apply_plan(
             None,
             f"{', '.join(excluded)} in constraints.exclude, so the model may not use "
             f"{'it' if len(excluded) == 1 else 'them'}",
-            config.but(removed=excluded),
+            run.config.but(removed=excluded),
         )
-        baselines["after_constraints"] = measure(best)
+        run.baselines["after_constraints"] = measure(run.best)
 
     for check, why in CORRECTABLE.items():
         names = [n for n in invalid if flagged[n][0] == check]
@@ -307,64 +303,74 @@ def apply_plan(
             question,
             f"{', '.join(names)} removed ({why}). Not judged by score; the new score is the "
             "honest baseline",
-            config.but(removed=names),
+            run.config.but(removed=names),
         )
     if invalid:
-        baselines["after_corrections"] = measure(best)
-
+        run.baselines["after_corrections"] = measure(run.best)
     limit = context.constraints.max_model_bytes
-    over = limit is not None and best.size > limit
+    run.over = limit is not None and run.best.size > limit
+    return run
+
+
+def test_plan(
+    lens: BoostLens,
+    run: Run,
+    experiments: list[Experiment],
+    deadline: float,
+    budget: int | None = None,
+    round_: int = 0,
+) -> int:
+    """Test each experiment against the best so far; update `run`. Returns how many were kept.
+
+    `deadline` is a `time.monotonic()` value; `budget` caps experiments trained in the whole run.
+    """
+    context, metric = lens.context, lens.metric
+    evaluator = run.evaluator
+    limit = context.constraints.max_model_bytes
     current = {**evaluator.template.get_params()}
+    kept = 0
 
-    def skipped(experiment, reason, kind="experiment"):
-        trials.append(
-            Trial(
-                kind=kind,
-                decision="skipped",
-                reason=reason,
-                experiment=experiment,
-                params=dict(config.params),
-                removed=list(config.removed),
-                added=[spec.name for spec in config.added],
-                before=measure(best),
-            )
-        )
-
-    def rejected(experiment, reason, **fields):
-        trials.append(
+    def record(experiment, decision, reason, config=None, **fields):
+        config = config or run.config
+        run.trials.append(
             Trial(
                 kind="experiment",
-                decision="rejected",
+                decision=decision,
                 reason=reason,
                 experiment=experiment,
                 params=dict(config.params),
                 removed=list(config.removed),
                 added=[spec.name for spec in config.added],
-                before=measure(best),
+                before=measure(run.best),
+                round=round_,
                 **fields,
             )
         )
 
-    for experiment in items:
+    for experiment in experiments:
         began = time.monotonic()
-        if began - started > seconds:
-            skipped(experiment, f"time limit of {seconds:g} s reached")
+        config = run.config
+        if began > deadline:
+            record(experiment, "skipped", f"time limit of {run.seconds:g} s reached")
             continue
         if experiment.kind == "advice":
-            skipped(experiment, "advice cannot be tested")
+            record(experiment, "skipped", "advice cannot be tested")
+            continue
+        if budget is not None and run.tested >= budget:
+            record(experiment, "skipped", f"trial budget of {budget} used")
             continue
         remaining = config.features(lens)
         columns = lens._columns(config.raw(lens), config.added)
         if experiment.kind == "drop_features":
             new = [n for n in experiment.features if n in remaining]
             if not new:
-                skipped(experiment, "already removed")
+                record(experiment, "skipped", "already removed")
                 continue
             proposal = {"kind": "drop_features", "reason": experiment.reason, "features": new}
         elif experiment.kind == "add_feature":
             spec = experiment.feature
             if spec in config.added:
-                skipped(experiment, "already added")
+                record(experiment, "skipped", "already added")
                 continue
             proposal = {
                 "kind": "add_feature",
@@ -380,13 +386,13 @@ def apply_plan(
                 if config.params.get(name, _setting(current, name)) != value
             }
             if not changed:
-                skipped(experiment, "no change: the model already has these values")
+                record(experiment, "skipped", "no change: the model already has these values")
                 continue
             proposal = {"kind": "set_params", "reason": experiment.reason, "params": changed}
         try:
             check_proposal(proposal, remaining, context, lens.classifier, columns)
         except ValueError as error:
-            rejected(experiment, str(error))
+            record(experiment, "rejected", str(error))
             continue
         if experiment.kind == "drop_features":  # a new feature is dropped by removing its spec
             names = {spec.name for spec in config.added}
@@ -399,71 +405,82 @@ def apply_plan(
         else:
             candidate_config = config.but(params=changed)
         candidate = evaluator.score(candidate_config)
+        run.tested += 1
+        accepted, reason, gain, noise = judge(lens, run.best, candidate)
         shared = dict(
             after=measure(candidate),
             fold_scores=[float(v) for v in candidate.validation],
+            gain=gain,
+            noise=noise,
             seconds=time.monotonic() - began,
         )
-        inside = limit is None or candidate.size <= limit
-        accepted, reason, gain, noise = judge(lens, best, candidate)
-        shared |= {"gain": gain, "noise": noise}
-        line = None
-        if not inside:
-            rejected(
+        if limit is not None and candidate.size > limit:
+            record(
                 experiment,
+                "rejected",
                 f"the model would be {candidate.size:,.0f} bytes, over max_model_bytes {limit:,}",
                 **shared,
             )
             continue
-        if over:  # the starting model breaks max_model_bytes: the first fix inside the limit wins
+        line = None
+        if run.over:  # the starting model breaks max_model_bytes: the first fix inside it wins
             accepted = True
-            line = trade(metric, best, candidate)
+            line = trade(metric, run.best, candidate)
             reason = f"brings the model inside max_model_bytes {limit:,}, not judged by score"
-            over = False
+            run.over = False
         if not accepted:
-            if experiment.kind == "drop_features" and set(new) <= constants:
+            if experiment.kind == "drop_features" and set(new) <= run.constants:
                 reason = "no effect: the model never splits on a constant column"
-            elif experiment.kind == "drop_features" and any(n in flagged for n in new):
-                names = ", ".join(n for n in new if n in flagged)
+            elif experiment.kind == "drop_features" and any(n in run.flagged for n in new):
+                names = ", ".join(n for n in new if n in run.flagged)
                 reason += (
                     f". If {names} cannot be known when you predict, confirm it with "
                     f"invalid=[...] instead of judging it by score"
                 )
-            rejected(experiment, reason, **shared)
+            record(experiment, "rejected", reason, **shared)
             continue
-        trials.append(
-            Trial(
-                kind="experiment",
-                decision="accepted",
-                reason=reason,
-                experiment=experiment,
-                params=dict(candidate_config.params),
-                removed=list(candidate_config.removed),
-                added=[spec.name for spec in candidate_config.added],
-                before=measure(best),
-                trade=line,
-                **shared,
-            )
-        )
-        best, config = candidate, candidate_config
+        record(experiment, "accepted", reason, candidate_config, trade=line, **shared)
+        run.best, run.config = candidate, candidate_config
+        kept += 1
+    return kept
 
-    assumptions = []
+
+def conclude(lens: BoostLens, run: Run) -> None:
+    """The assumptions behind every score in the run."""
+    evaluator = run.evaluator
     if evaluator.seeded:
-        assumptions.append(
+        run.assumptions.append(
             f"Your model has no random_state, so every refit uses {lens.random_state}; "
             "differences are then not seed noise."
         )
     if evaluator.fixed_rounds:
-        assumptions.append(
+        run.assumptions.append(
             f"The model used early stopping, so refits train exactly {evaluator.fixed_rounds} "
             "rounds."
         )
-    assumptions.append(
+    run.assumptions.append(
         "I don't know whether the model was trained with sample_weight, so refits use none."
     )
-    if over:
-        assumptions.append(f"The model is still over max_model_bytes {limit:,}.")
-    return Run(config, trials, baselines, assumptions, evaluator)
+    if run.over:
+        limit = lens.context.constraints.max_model_bytes
+        run.assumptions.append(f"The model is still over max_model_bytes {limit:,}.")
+
+
+def apply_plan(
+    lens: BoostLens,
+    experiments: Plan | list[Experiment],
+    invalid: list[str] | tuple = (),
+    max_seconds: float | None = None,
+) -> Run:
+    """Constraints, then corrections, then each experiment in order. Never touches the test set."""
+    seconds = lens.settings.max_seconds if max_seconds is None else max_seconds
+    deadline = time.monotonic() + seconds
+    items = list(experiments.experiments if isinstance(experiments, Plan) else experiments)
+    run = begin(lens, invalid)
+    run.seconds = seconds
+    test_plan(lens, run, items, deadline)
+    conclude(lens, run)
+    return run
 
 
 def _literal_params(model) -> dict:
@@ -512,3 +529,175 @@ def finish(lens: BoostLens, run: Run) -> Result:
         model_params=_literal_params(winner),
         model=winner,
     )
+
+
+# --- auto() ----------------------------------------------------------------------------------
+
+TRIED_SHOWN = 15  # changes listed to the LLM in later rounds
+OUTPUT_TOKENS = 4000  # worst-case answer size when the LLM object does not say
+
+
+def _prices(llm) -> tuple[float, float] | None:
+    price_input = getattr(llm, "price_input", None)
+    price_output = getattr(llm, "price_output", None)
+    return None if price_input is None or price_output is None else (price_input, price_output)
+
+
+def _cost(prices, prompt_tokens: int, completion_tokens: int) -> float:
+    return (prompt_tokens * prices[0] + completion_tokens * prices[1]) / 1e6
+
+
+def _tried(run: Run) -> list[dict]:
+    """The changes tested so far, for the LLM: what, the decision and the gain. No values."""
+    tried = []
+    for trial in run.trials:
+        if trial.kind != "experiment" or trial.decision == "skipped" or trial.experiment is None:
+            continue
+        item = {"change": trial.experiment.what, "decision": trial.decision}
+        if trial.gain is None:  # refused by a rule before training
+            item["why"] = trial.reason[:150]
+        else:
+            item["gain"] = round(trial.gain, 4)
+        tried.append(item)
+    return tried[-TRIED_SHOWN:]
+
+
+def child_lens(lens: BoostLens, run: Run) -> BoostLens:
+    """A lens of the current best setup, to diagnose it and ask about it. Same rows and folds."""
+    from boostlens.lens import BoostLens
+
+    config = run.config
+    model = clone(run.evaluator.template).set_params(**config.params)
+    model.fit(config.rows(lens._X, lens), lens._y, verbose=False)
+    child = BoostLens(
+        model,
+        add_columns(lens._X, config.added),
+        lens._y,
+        lens.metric,
+        X_test=add_columns(lens._X_test, config.added),
+        y_test=lens._y_test,
+        context=lens.context,
+        settings=lens.settings,
+        random_state=lens.random_state,
+    )
+    child.llm = lens.llm
+    child._added = tuple(config.added)
+    return child
+
+
+def _open_questions(reports: list[Report], invalid: list[str], result: Result) -> list[str]:
+    """Questions about your features the final model still uses, that `invalid` did not answer.
+
+    A new feature is left out: it is known whenever its inputs are, and they are asked about.
+    """
+    new = {spec.name for spec in result.added}
+    questions = []
+    for report in reports:
+        for name, (_, question) in _flagged(report).items():
+            if name in invalid or name in new or name not in result.features:
+                continue
+            text = question or f"'{name}' looks like an identifier: is it a real predictor?"
+            if text not in questions:
+                questions.append(text)
+    return questions
+
+
+def auto_run(
+    lens: BoostLens,
+    invalid: list[str],
+    budget_trials: int,
+    max_rounds: int,
+    max_cost_usd: float,
+    max_seconds: float | None,
+    dry_run: bool,
+) -> Result | Estimate:
+    """Rounds of diagnose, suggest and test, each on the best setup so far. See BoostLens.auto."""
+    llm = lens.llm
+    prices = _prices(llm)
+    output = getattr(llm, "max_tokens", None) or OUTPUT_TOKENS
+    if dry_run:
+        request = lens._ask(dry_run=True)
+        calls = 2 * max_rounds
+        cost = None if prices is None else calls * _cost(prices, request.input_tokens, output)
+        return Estimate(
+            max_rounds,
+            request.input_tokens,
+            output,
+            calls,
+            cost,
+            max_cost_usd,
+            budget_trials * len(lens._folds),
+        )
+    if llm is None:
+        raise SuggestionError(
+            "No LLM configured: pass llm='<model name>' or an object with complete().", [], {}
+        )
+    seconds = lens.settings.max_seconds if max_seconds is None else max_seconds
+    deadline = time.monotonic() + seconds
+    run = begin(lens, invalid)
+    run.seconds = seconds
+    reports = [lens._report]
+    rounds: list[dict] = []
+    spent = 0.0
+    stopped = f"max_rounds ({max_rounds}) reached"
+    for number in range(1, max_rounds + 1):
+        if time.monotonic() > deadline:
+            stopped = f"time limit of {seconds:g} s reached"
+            break
+        if run.tested >= budget_trials:
+            stopped = f"trial budget of {budget_trials} used"
+            break
+        child = child_lens(lens, run)
+        reports.append(child.diagnose())
+        tried = _tried(run)
+        if prices is not None:
+            request = child._ask(tried, dry_run=True)
+            worst = 2 * _cost(prices, request.input_tokens, output)
+            if spent + worst > max_cost_usd:
+                stopped = (
+                    f"the next round could cost up to {worst:.4f} USD, more than the "
+                    f"{max_cost_usd - spent:.4f} left of max_cost_usd"
+                )
+                break
+        try:
+            plan = child._ask(tried)
+        except SuggestionError as error:
+            usage = error.usage
+            if prices is not None and usage:
+                spent += _cost(prices, usage["prompt_tokens"], usage["completion_tokens"])
+            stopped = f"no usable answer from the LLM in round {number} ({error})"
+            break
+        usage = plan.usage
+        cost = (
+            None
+            if prices is None
+            else _cost(prices, usage["prompt_tokens"], usage["completion_tokens"])
+        )
+        spent += cost or 0.0
+        kept = test_plan(lens, run, plan.experiments, deadline, budget_trials, number)
+        rounds.append(
+            {
+                "round": number,
+                "calls": usage["calls"],
+                "prompt_tokens": usage["prompt_tokens"],
+                "completion_tokens": usage["completion_tokens"],
+                "cost_usd": cost,
+                "proposed": len(plan.experiments),
+                "refused": len(plan.rejected),
+                "accepted": kept,
+            }
+        )
+        if kept == 0:
+            stopped = f"round {number} kept no change"
+            break
+    conclude(lens, run)
+    if prices is None:
+        run.assumptions.append(
+            "No LLM prices set, so cost was counted as 0 and max_cost_usd could not stop the run."
+        )
+    result = finish(lens, run)
+    result.rounds = rounds
+    result.stopped = stopped
+    result.cost_usd = None if prices is None else spent
+    result.open_questions = _open_questions(reports, invalid, result)
+    return result

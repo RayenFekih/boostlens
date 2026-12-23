@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     min_gain_relative: float = Field(0.02, ge=0)  # for `neg_*` metrics, as a share of the error
     max_seconds: float = Field(900, gt=0)  # no experiment starts after this much time
     max_features_added: int = Field(5, ge=0)  # new features built from your columns, in total
+    # auto(): LLM prices are read as USD per million tokens, without any conversion.
+    auto_max_cost_usd: float = Field(0.5, ge=0)
 
     curve_points: int = Field(25, ge=5)  # how many boosting rounds are scored along the way
     small_refit_share: float = Field(0.5, ge=0, le=1)  # warn when folds train on less than this

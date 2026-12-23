@@ -93,8 +93,12 @@ model_params: the user's model and the parameters set on it; a parameter that is
 XGBoost default.
 - context: what the user told us (description, what the target means, priority, constraints, \
 what columns mean). Honor priority and constraints.
-- feature_types: which features are numeric and which categorical. dateparts_allowed: the parts \
-of the time column that a new feature may use (absent when there is none).
+- feature_types: which features are numeric and which categorical, and which are new (built \
+earlier from the others; they cannot feed another new feature). dateparts_allowed: the parts of \
+the time column that a new feature may use (absent when there is none).
+- tried (later rounds only): changes already tested in this session, with the decision and the \
+gain. The findings and scores describe the setup with the accepted ones. Do not propose a tried \
+change again; build on what worked.
 - scores: from cross-validation on the training data. Higher is better, so error metrics are \
 negative. baseline is the score of a guess that ignores every feature.
 - findings: severity problem, warning or info. check names what was tested: overfitting (train \
@@ -199,10 +203,12 @@ def _types(features: list[str], columns: Columns | None) -> dict:
     """Which features are numeric, and which date parts a new feature may use. No values."""
     if columns is None:
         return {}
+    new = [spec.name for spec in columns.added]
     types = {
         "feature_types": {
             "numeric": [f for f in features if f in columns.numeric],
             "categorical": [f for f in features if f in columns.categorical],
+            **({"new": new} if new else {}),
         }
     }
     if columns.dateparts:
