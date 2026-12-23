@@ -1,4 +1,4 @@
-# Experiments: what `apply()` does and why it keeps a change
+# Experiments: what `apply()` and `auto()` do, and why they keep a change
 
 `apply()` tests experiments (usually the ones `suggest()` returned) and keeps the ones that help.
 No LLM call and no cost: everything runs locally. The code is in `src/boostlens/experiments.py`.
@@ -124,13 +124,61 @@ are not plain values (callbacks, early stopping) are left out; the rounds are fi
 `max_seconds` (default 900) stops before the next experiment; the rest are skipped. A plan is
 capped by `suggest()` at 6 experiments.
 
-## Not in stage 3
+## New features
+
+An experiment can add a feature: `ratio`, `difference`, `product` or `sum` of two numeric
+features, or a date part (`hour`, `dayofweek`, `weekofyear`, `month`) of the time column. It is
+data (`FeatureSpec`), computed by code, and judged by the same rule as any other change. The rules
+and refusal reasons are in [suggestions.md](suggestions.md#new-features). In short:
+
+- inputs are the model's own numeric features still in use, so an excluded or confirmed-invalid
+  column never feeds a new feature
+- a date part needs one full cycle of it in the development rows
+- at most `Settings.max_features_added` (5); dropping a new feature removes it
+- `result.added` lists them, `result.transform(X)` builds the model's columns for new rows, and
+  `to_python()` writes an `add_features(df)` function
+
+## `auto()`
+
+```python
+result = lens.auto(invalid=[...], budget_trials=50, max_rounds=3, max_cost_usd=None)
+print(lens.auto(dry_run=True))  # worst-case calls, tokens, cost and refits; sends nothing
+```
+
+1. Constraints and `invalid` are applied first, as in `apply()`.
+2. Each round builds a lens of the best setup so far (same rows, folds and locked test set),
+   diagnoses it, and asks the LLM. From round 2 the summary adds `tried`: the changes already
+   tested, with decision and gain, so they are not proposed again.
+3. The plan is tested with the one rule, against the best so far. Kept changes stack.
+4. The loop stops, and `result.stopped` says why: a round kept nothing; `max_rounds`;
+   `budget_trials` (experiments trained, skips not counted); `max_seconds`; an unusable answer; or
+   before a round whose worst case (two calls of the full `max_tokens`) could pass `max_cost_usd`.
+5. The locked test set is scored once, at the end.
+
+`max_cost_usd` defaults to `Settings.auto_max_cost_usd` (0.50). Prices
+(`BOOSTLENS_LLM_PRICE_INPUT` and `_OUTPUT`) are read as USD per million tokens, with no conversion;
+without prices the cost is counted as 0, the cap cannot stop the run, and an assumption says so.
+
+**Questions only you can answer.** `auto()` never decides a leak. Features `diagnose()` flagged
+(leakage, id-like, split column) that you did not list in `invalid` and the final model still uses
+are listed in `result.open_questions`, under "Unanswered, so the score may be inflated". A new
+feature is not asked about: it is known whenever its inputs are.
+
+**Selection bias.** A loop that tests many changes keeps the lucky ones more often. Measured on
+20 clean synthetic datasets with 50 near-neutral candidates each (small parameter changes, and
+new features built only from noise columns): 4 of 995 tested were kept (0.4%), each with a gain
+just over the 0.005 minimum. Below the 5% we set as the bar, so `auto()` uses the same rule as
+`apply()`. 4 of the 20 runs kept one such change: treat a single small gain as a hint, and look at
+`result.test`.
+
+## Not in stage 4
 
 - **Duplicate rows and conflicting labels.** Fixing them changes the data, which `apply()` never
   does. A later `dedupe` option would need a rule for which copy to keep, folds and the test set
   rebuilt after deduping (copies spanning train and validation inflate scores), before and after
   scored on the same rows, and the step written into `to_python()`.
 - Model speed and interpretability constraints.
-- Undo and history: `apply()` changes nothing, so there is nothing to undo. `auto()` (stage 4) will
-  chain runs.
-- Feature generation, and any parameter outside the allowlist.
+- Undo and history: neither `apply()` nor `auto()` changes anything, so there is nothing to undo.
+  Every step is in `result.trials`.
+- New features that need fitting (group means, target or frequency encoding), single-column
+  transforms, and any parameter outside the allowlist.

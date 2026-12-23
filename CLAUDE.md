@@ -9,8 +9,10 @@ Stage 1 (`diagnose()`) is done: inputs, splits, report, CI, and every check list
 tried on AI4I, Diabetes 130 and Bike Sharing (`docs/datasets.md`). Stage 2 (`suggest()`) is done: client, advisor,
 validation (`docs/suggestions.md`), tried with both models on the six dataset cases. Stage 3
 (`apply()`) is done: constraints and confirmed corrections first, then one noise rule
-(`docs/experiments.md`), a locked test check and `to_python()`, tried on the six cases. Next: plan
-stage 4, `auto()` and feature generation.
+(`docs/experiments.md`), a locked test check and `to_python()`, tried on the six cases. Stage 4
+(`auto()` and feature generation) is done: rounds with stop rules and a cost cap, row-wise new
+features as data, tried on four cases (`ai4i-clean` gained most, from power and temperature-rise
+features). Next: plan stage 5, evaluation.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -18,7 +20,8 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
 `src/boostlens/`, with each module created in its stage (no empty stubs):
 `config.py` (all tunable numbers, `pydantic-settings`, `BOOSTLENS_*` variables), `lens.py`
 (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
-(prompt, JSON schema, validation), `experiments.py` (apply, scoring, export; auto comes in stage 4).
+(prompt, JSON schema, validation), `features.py` (new features as data: ops, checks, pandas code),
+`experiments.py` (apply, auto, scoring, export).
 `tests/`, `benchmarks/datasets.py` (public datasets), `data/` (downloaded, gitignored).
 `docs/report-rules.md` maps every line of the report to its rule: update it with each new one.
 
@@ -32,6 +35,9 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
 - The given model has seen `X_train`: CV diagnostics refit clones, and the user's model is not
   scored on a test set split from `X_train`
 - SHAP values come from XGBoost's `pred_contribs`, without the `shap` package
+- Only the user confirms a leak (`invalid=`); `auto()` lists unanswered questions, never decides
+- New features are row-wise only (two-column ops, cyclic date parts), so they need no fitting
+- LLM prices are read as USD; `max_cost_usd` caps `auto()`. Dev `.env` prices are TND
 
 ## Proposed API (not final)
 ```python
@@ -50,7 +56,7 @@ lens = BoostLens(
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
 result = lens.apply(plan[:3])     # test chosen ones
-best = lens.auto(budget_trials=50, max_cost_usd=2)
+best = lens.auto(invalid=[...], budget_trials=50, max_cost_usd=0.5)
 ```
 
 ## Inputs

@@ -24,6 +24,57 @@ IDS = {"ai4i": 601, "diabetes": 296, "bike": 275}
 AI4I_FLAGS = ["TWF", "HDF", "PWF", "OSF", "RNF"]  # which way the machine failed
 BIKE_LEAKS = ["casual", "registered", "instant"]  # casual + registered = the target; instant = time
 
+# Column meanings and units, as a user would describe them, from each dataset's UCI page. Not the
+# rules the synthetic AI4I failures were generated from: those would give the answer away.
+AI4I_COLUMNS = {
+    "Type": "product quality variant: L (low), M (medium) or H (high)",
+    "Air temperature": "air temperature around the machine, in kelvin",
+    "Process temperature": "temperature of the machining process, in kelvin",
+    "Rotational speed": "rotational speed of the tool, in revolutions per minute",
+    "Torque": "torque on the tool, in newton metres",
+    "Tool wear": "minutes the current tool has been in use",
+    "TWF": "tool wear failure flag",
+    "HDF": "heat dissipation failure flag",
+    "PWF": "power failure flag",
+    "OSF": "overstrain failure flag",
+    "RNF": "random failure flag",
+}
+DIABETES_COLUMNS = {
+    "time_in_hospital": "days between admission and discharge",
+    "num_lab_procedures": "number of lab tests performed during the encounter",
+    "num_medications": "number of medications during the encounter",
+    "number_outpatient": "outpatient visits in the year before the hospitalization",
+    "number_emergency": "emergency visits in the year before the hospitalization",
+    "number_inpatient": "inpatient visits in the year before the hospitalization",
+    "admission_type_id": "admission type, e.g. emergency, urgent, elective, newborn",
+    "discharge_disposition_id": "where the patient went, e.g. home, expired",
+    "admission_source_id": "where the patient came from, e.g. physician referral, emergency room",
+}
+BIKE_COLUMNS = {
+    "instant": "record index",
+    "season": "1 winter, 2 spring, 3 summer, 4 fall",
+    "yr": "year: 0 for 2011, 1 for 2012",
+    "mnth": "month, 1 to 12",
+    "hr": "hour, 0 to 23",
+    "holiday": "1 if the day is a holiday",
+    "weekday": "day of the week",
+    "workingday": "1 if the day is neither weekend nor holiday",
+    "weathersit": "1 clear, 2 mist or cloudy, 3 light snow or rain, 4 heavy rain, snow or fog",
+    "temp": "temperature in Celsius, scaled as (t + 8) / 47",
+    "atemp": "feeling temperature in Celsius, scaled as (t + 16) / 66",
+    "hum": "relative humidity divided by 100",
+    "windspeed": "wind speed divided by 67 (its maximum)",
+    "casual": "rentals by casual users in the hour",
+    "registered": "rentals by registered users in the hour",
+}
+
+
+def described(descriptions: dict, df: pd.DataFrame, features: list[str]) -> dict:
+    """Descriptions of the features used. A name that is not a column is an error, not a skip."""
+    if unknown := [name for name in descriptions if name not in df.columns]:
+        raise KeyError(f"described columns not in the data: {unknown}")
+    return {name: text for name, text in descriptions.items() if name in features}
+
 
 def fetch(name: str) -> pd.DataFrame:
     path = DATA / f"uci_{IDS[name]}.csv"
@@ -38,7 +89,12 @@ def ai4i(leaks: bool):
     df = fetch("ai4i").assign(Type=lambda d: d["Type"].astype("category"))
     sensors = ["Type", *df.columns[3:8]]
     features = [*sensors, *AI4I_FLAGS] if leaks else sensors
-    context = Context(description="Predict machine failure from sensor readings", priority="recall")
+    context = Context(
+        description="Predict machine failure from sensor readings",
+        target="1 if the machine failed during this process, for any of five failure modes",
+        feature_descriptions=described(AI4I_COLUMNS, df, features),
+        priority="recall",
+    )
     model = XGBClassifier(n_estimators=200, max_depth=4, enable_categorical=True)
     return model, df, df["Machine failure"], features, "average_precision", context
 
@@ -52,6 +108,8 @@ def diabetes(group: bool = True):
         df[column] = df[column].astype("category")
     context = Context(
         description="Predict hospital readmission within 30 days",
+        target="1 if the patient was readmitted within 30 days of discharge",
+        feature_descriptions=described(DIABETES_COLUMNS, df, features),
         group_column="patient_nbr" if group else None,
     )
     model = XGBClassifier(n_estimators=200, max_depth=4, enable_categorical=True)
@@ -65,7 +123,12 @@ def bike(leaks: bool):
     y = df["cnt"]
     drop = ["dteday", "cnt", "timestamp"] + ([] if leaks else BIKE_LEAKS)
     features = [c for c in df.columns if c not in drop]
-    context = Context(description="Predict hourly bike rentals", time_column="timestamp")
+    context = Context(
+        description="Predict hourly bike rentals",
+        target="number of bikes rented in the hour, by casual and registered users together",
+        feature_descriptions=described(BIKE_COLUMNS, df, features),
+        time_column="timestamp",
+    )
     model = XGBRegressor(n_estimators=200, max_depth=4)
     return model, df, y, features, "neg_root_mean_squared_error", context
 

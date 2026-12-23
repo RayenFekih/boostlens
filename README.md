@@ -8,9 +8,9 @@ shows proof.
 conflicting labels, class imbalance, shift over time and basic data problems. `suggest()` asks a
 language model for ranked experiments and keeps only those that code validates. `apply()` tests
 them on the same folds, keeps what beats the noise, and exports the winner as plain Python.
-`auto()` is not built.
+`auto()` repeats that in rounds, within limits on trials, time and cost, and can add features.
 
-## Proposed API
+## API
 
 ```python
 from boostlens import BoostLens, Context
@@ -30,7 +30,7 @@ lens = BoostLens(
 report = lens.diagnose()          # read-only
 plan = lens.suggest()             # ranked experiments
 result = lens.apply(plan[:3], invalid=["PWF"])  # test chosen ones; see below
-best = lens.auto(budget_trials=50, max_cost_usd=2)
+best = lens.auto(budget_trials=50, max_cost_usd=0.5)  # see "Letting it run"
 ```
 
 ## Suggestions from a language model
@@ -73,6 +73,23 @@ result.test                 # locked test set: your original setup and the winne
 result.model                # the winner, refit on all development rows
 print(result.to_python())   # the winning pipeline as plain Python
 ```
+
+## Letting it run
+
+`auto()` repeats diagnose, suggest and apply on the best setup so far, and may add features built
+from your columns (ratios, products, date parts; computed by code, never by running LLM output).
+It stops when a round keeps nothing or a limit is hit. Only you can confirm a leak: pass `invalid=`,
+and anything still unanswered is listed on the result.
+
+```python
+print(lens.auto(dry_run=True))     # worst-case cost; sends nothing
+result = lens.auto(invalid=["PWF", "TWF", "HDF"], max_rounds=3, max_cost_usd=0.5)
+print(result)                      # rounds, every step, why it stopped, open questions
+```
+
+Describe the problem for better feature ideas:
+`Context(description=..., target="1 if the machine failed", feature_descriptions={...})`.
+Details: [docs/experiments.md](docs/experiments.md).
 
 ## Try it on public data
 
