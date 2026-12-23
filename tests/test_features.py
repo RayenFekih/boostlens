@@ -30,7 +30,8 @@ def make_ratio_data(n=1500, seed=0):
 
 def lens_for(columns=RAW, context=None):
     X, y = make_ratio_data()
-    model = XGBClassifier(n_estimators=20, max_depth=2).fit(X[columns], y)
+    model = XGBClassifier(n_estimators=20, max_depth=2, enable_categorical=True)
+    model.fit(X[columns], y)
     return BoostLens(model, X, y, "roc_auc", context=context)
 
 
