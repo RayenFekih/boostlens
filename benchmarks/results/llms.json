@@ -129,13 +129,13 @@
    "refused": 0,
    "refused_reasons": [],
    "plan": [
-    "Re-score with cross-validation grouped by patient_nbr before trusting the current validation estimate: random folds can place encounters from the same patient in both training and validation. If the intended use is predicting readmission for patients not previously seen, grouped validation is the relevant test; otherwise clarify the deployment setting.",
-    "Set n_estimators=51 -- Validation peaked at round 51 and fell by round 200, so use 51 rounds as a concrete early-stopping-free candidate; it works if grouped cross-validation improves average precision over the current setup.",
-    "Add number_emergency_plus_number_outpatient -- The three counts describe prior-year outpatient, emergency, and inpatient use, so their sum represents overall prior healthcare utilization in one feature. Keep it only if cross-validation average precision improves beyond the fold-to-fold noise.",
-    "Add number_emergency_plus_number_inpatient -- The three counts describe prior-year outpatient, emergency, and inpatient use, so their sum represents overall prior healthcare utilization in one feature. Keep it only if cross-validation average precision improves beyond the fold-to-fold noise."
+    "Set n_estimators=51 -- The measured validation peak is at round 51, so using that stopping point avoids the later rounds that reduced average precision. It works if cross-validation average precision improves over 0.212 and the train\u2013validation gap narrows.",
+    "Set max_depth=3 -- After limiting rounds, test whether slightly shallower trees reduce the remaining generalization gap without losing useful interactions. Keep this change only if validation average precision improves beyond fold-to-fold noise.",
+    "Add number_emergency_plus_number_inpatient -- The two counts describe prior inpatient and emergency visits, so their sum represents prior acute-care utilization burden in the year before this encounter. It works if the combined signal improves validation average precision beyond fold-to-fold noise.",
+    "The patient-grouped random folds estimate performance on unseen patients, but they do not establish performance on a later calendar period. If deployment will be on future admissions, evaluate a chronological holdout (and confirm whether a usable encounter date is available) before relying on these scores."
    ],
-   "prompt_tokens": 2709,
-   "completion_tokens": 781,
+   "prompt_tokens": 2719,
+   "completion_tokens": 1360,
    "metric": "average_precision",
    "tested": 3,
    "kept": [
@@ -145,7 +145,7 @@
    "validation_final": 0.2189686164540737,
    "test_original": 0.19961984154942894,
    "test_final": 0.21031110195700026,
-   "seconds": 95.5
+   "seconds": 112.7
   },
   "bike-clean": {
    "case": "bike-clean",

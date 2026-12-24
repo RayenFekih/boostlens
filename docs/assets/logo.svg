@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96" role="img" aria-label="boostlens">
+  <!-- the mark: a small decision tree (split nodes teal, leaves amber) seen through a lens -->
+  <circle cx="40" cy="40" r="29" fill="#0e7c86" fill-opacity="0.12" stroke="#0e7c86" stroke-width="7"/>
+  <g stroke="#0e7c86" stroke-width="2.4" stroke-linecap="round">
+    <line x1="40" y1="23" x2="30" y2="38"/>
+    <line x1="40" y1="23" x2="50" y2="38"/>
+    <line x1="50" y1="38" x2="44" y2="52"/>
+    <line x1="50" y1="38" x2="56" y2="52"/>
+  </g>
+  <circle cx="40" cy="23" r="4.2" fill="#0e7c86"/>
+  <circle cx="50" cy="38" r="4.2" fill="#0e7c86"/>
+  <circle cx="30" cy="38" r="4.2" fill="#f59e0b"/>
+  <circle cx="44" cy="52" r="4.2" fill="#f59e0b"/>
+  <circle cx="56" cy="52" r="4.2" fill="#f59e0b"/>
+  <line x1="61" y1="61" x2="80" y2="80" stroke="#0e7c86" stroke-width="10" stroke-linecap="round"/>
+  <text x="98" y="61" font-family="'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="46" font-weight="700" letter-spacing="-1">
+    <tspan fill="#0f172a">boost</tspan><tspan fill="#0e7c86" font-weight="400">lens</tspan>
+  </text>
+</svg>
