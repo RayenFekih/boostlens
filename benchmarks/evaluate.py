@@ -5,6 +5,7 @@
     uv run --group eval python benchmarks/evaluate.py tuners --pay       # may make paid LLM calls
     uv run python benchmarks/evaluate.py llms --dry-run                  # token estimate, free
     uv run python benchmarks/evaluate.py llms --pay                      # one suggest() per case
+    uv run python benchmarks/evaluate.py tables                          # markdown, from results/
 
 Run from the project root, where the client finds .env.
 
@@ -420,6 +421,104 @@ def llms(cases: list[str], models: list[str], pay: bool, dry_run: bool) -> None:
             print(model, case, json.dumps(shown), flush=True)
 
 
+# --- tables for docs/evaluation.md, from the result files ---------------------------------
+
+
+def _num(value: float, metric: str, like: float | None = None) -> str:
+    """Errors are stored negative (higher is better); shown positive, as people read them.
+    Decimals follow `like` (the case's original score), so one row uses one precision."""
+    shown = -value if metric.startswith("neg_") else value
+    return f"{shown:.3f}" if abs(value if like is None else like) < 10 else f"{shown:.1f}"
+
+
+def tables() -> str:
+    tuned = json.loads((RESULTS / "tuners.json").read_text())
+    lines = []
+    for title, cases in (("Clean cases", CASES[:4]), ("Leaky cases", CASES[4:])):
+        lines += [
+            f"**{title}** (test set; tuners: mean of 3 seeds, [min, max])",
+            "",
+            "| Case | Metric | Original | boostlens | Optuna, same | Optuna, 50 | FLAML, same "
+            "| FLAML, 50 |",
+            "|---|---|---|---|---|---|---|---|",
+        ]
+        for case in cases:
+            records = tuned[case]
+            own = next(r for r in records if r["method"] == "boostlens")
+            metric = own["metric"]
+            name = metric.removeprefix("neg_").replace("root_mean_squared_error", "RMSE")
+            name = name.replace("average_precision", "AP")
+            row = [case, name, _num(own["test_original"], metric)]
+            row.append(f"{_num(own['test_final'], metric)} ({own['trials']} trials)")
+            for method in ("optuna", "flaml"):
+                for budget in ("same", "big"):
+                    xs = [
+                        r["test_final"]
+                        for r in records
+                        if (r["method"], r["budget"]) == (method, budget)
+                    ]
+                    like = own["test_original"]
+                    low, high = (_num(x, metric, like) for x in sorted((min(xs), max(xs)), key=abs))
+                    span = f" [{low}, {high}]" if low != high else ""
+                    row.append(_num(sum(xs) / len(xs), metric, like) + span)
+            lines.append("| " + " | ".join(row) + " |")
+        lines.append("")
+    lines += [
+        "**Seconds per run** (mean)",
+        "",
+        "| Case | boostlens | Optuna, same | Optuna, 50 | FLAML, same | FLAML, 50 |",
+        "|---|---|---|---|---|---|",
+    ]
+    for case in CASES:
+        records = tuned[case]
+        row = [case, f"{next(r for r in records if r['method'] == 'boostlens')['seconds']:.0f}"]
+        for method in ("optuna", "flaml"):
+            for budget in ("same", "big"):
+                xs = [
+                    r["seconds"] for r in records if (r["method"], r["budget"]) == (method, budget)
+                ]
+                row.append(f"{sum(xs) / len(xs):.0f}")
+        lines.append("| " + " | ".join(row) + " |")
+
+    answers = json.loads((RESULTS / "llms.json").read_text())[MODEL]
+    lines += [
+        "",
+        f"**Planted cases** ({MODEL}, one `suggest()` each)",
+        "",
+        "| Case | Passed | What the plan did |",
+        "|---|---|---|",
+    ]
+    for case in PLANTED:
+        record = answers[case]
+        lines.append(f"| {case} | {'yes' if record['passed'] else 'no'} | {record['note']} |")
+    lines += [
+        "",
+        f"**Real cases** ({MODEL}, one `suggest()`, then `apply()`)",
+        "",
+        "| Case | Items | Advice | Refused | Tested | Kept | Test: original -> final |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for case in CASES:
+        r = answers[case]
+        kept = ", ".join(r["kept"]) or "nothing"
+        scores = f"{_num(r['test_original'], r['metric'])} -> {_num(r['test_final'], r['metric'])}"
+        lines.append(
+            f"| {case} | {r['experiments']} | {r['advice']} | {r['refused']} | {r['tested']} "
+            f"| {kept} | {scores} |"
+        )
+    records = list(answers.values())
+    first = sum(r["valid_first_try"] for r in records)
+    tokens_in = sum(r["prompt_tokens"] for r in records)
+    tokens_out = sum(r["completion_tokens"] for r in records)
+    lines += [
+        "",
+        f"Valid JSON on the first try: {first} of {len(records)}. "
+        f"Items refused by code: {sum(r['refused'] for r in records)}. "
+        f"Tokens: {tokens_in} in, {tokens_out} out.",
+    ]
+    return "\n".join(lines)
+
+
 # --- commands ---------------------------------------------------------------------------------
 
 
@@ -470,14 +569,16 @@ def tuners(cases: list[str], pay: bool) -> None:
 def main() -> None:
     warnings.simplefilter("ignore")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["tuners", "llms"])
+    parser.add_argument("command", choices=["tuners", "llms", "tables"])
     parser.add_argument("--smoke", action="store_true", help="synthetic data, 3 trials, free")
     parser.add_argument("--pay", action="store_true", help="allow paid LLM calls on cache misses")
     parser.add_argument("--dry-run", action="store_true", help="llms: token estimate only")
     parser.add_argument("--models", nargs="+", default=MODELS)
     parser.add_argument("--cases", nargs="+", choices=[*datasets.CASES, *PLANTED])
     args = parser.parse_args()
-    if args.command == "llms":
+    if args.command == "tables":
+        print(tables())
+    elif args.command == "llms":
         llms(args.cases or [*PLANTED, *CASES], args.models, args.pay, args.dry_run)
     elif args.smoke:
         smoke()

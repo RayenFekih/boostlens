@@ -97,10 +97,28 @@ Details: [docs/experiments.md](docs/experiments.md).
 uv run python benchmarks/datasets.py ai4i
 ```
 
-Cases: `ai4i`, `ai4i-clean`, `diabetes`, `diabetes-nogroup`, `bike`, `bike-clean`. Data comes from
-the UCI repository (CC BY 4.0) and is downloaded into `data/`. Results are in
+Cases: `ai4i`, `ai4i-clean`, `diabetes`, `diabetes-nogroup`, `bike`, `bike-clean`, `california`.
+Data comes from the UCI repository (CC BY 4.0) and scikit-learn, and is downloaded into `data/`. Results are in
 [docs/datasets.md](docs/datasets.md); how every line of a report is decided is in
 [docs/report-rules.md](docs/report-rules.md).
+
+## How it compares
+
+Against Optuna and FLAML at the same number of trials, on the same folds and locked test set
+([docs/evaluation.md](docs/evaluation.md)):
+
+| Case (test set) | Original | boostlens | Best tuner, same trials | Best tuner, 50 trials |
+|---|---|---|---|---|
+| AI4I without leaks, average precision | 0.769 | **0.841** (6 trials) | 0.777 | 0.793 |
+| Diabetes 130, average precision | 0.200 | 0.215 (4 trials) | 0.209 | **0.216** |
+| Bike Sharing without leaks, RMSE | 70.4 | 70.4 (2 trials) | 68.7 | **65.0** |
+| California housing, RMSE | 0.452 | 0.452 (2 trials) | 0.452 | **0.436** |
+
+boostlens wins where new features matter, matches the tuners on Diabetes with 4 trials instead of
+50, and gives up too early where plain tuning helps. On the published AI4I and Bike Sharing data
+the tuners score higher by using columns that leak the answer. boostlens asks about those columns
+and reports the honest score once you confirm them. Its advice was right on all five planted
+problems (leak, too many rounds, imbalance, a ratio feature, nothing to fix).
 
 ## Development
 

@@ -8,6 +8,8 @@ under CC BY 4.0. See each page for its authors and the paper to cite:
 [AI4I 2020](https://archive.ics.uci.edu/dataset/601) (predictive maintenance, 10,000 rows),
 [Diabetes 130-US hospitals](https://archive.ics.uci.edu/dataset/296) (101,766 rows) and
 [Bike Sharing](https://archive.ics.uci.edu/dataset/275) (17,389 rows).
+Stage 5 adds California housing (20,640 block groups, 1990 U.S. census, from StatLib), which
+scikit-learn downloads with `fetch_california_housing`.
 
 Each case fits `XGBClassifier` or `XGBRegressor` (200 trees, depth 4) on all rows, then diagnoses it.
 Cases ending in `-clean` drop the columns that give the target away.
@@ -20,6 +22,7 @@ Cases ending in `-clean` drop the columns that give the target away.
 | `diabetes-nogroup` | none | the same, with scores equal within 0.001 | 16s |
 | `bike` | time | **leakage** (R² 0.995, names `registered` and `casual`), ID-like `instant`, shift | 4s |
 | `bike-clean` | time | overfitting (RMSE 28 in training, 73 in validation), shift | 3s |
+| `california` | none | overfitting (RMSE 0.33 in training, 0.48 in validation) | 3s |
 
 ## What it shows
 

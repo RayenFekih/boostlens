@@ -12,7 +12,9 @@ validation (`docs/suggestions.md`), tried with both models on the six dataset ca
 (`docs/experiments.md`), a locked test check and `to_python()`, tried on the six cases. Stage 4
 (`auto()` and feature generation) is done: rounds with stop rules and a cost cap, row-wise new
 features as data, tried on four cases (`ai4i-clean` gained most, from power and temperature-rise
-features). Next: plan stage 5, evaluation.
+features). Stage 5 (evaluation) is done (`docs/evaluation.md`): against Optuna and FLAML at equal
+trials on six cases (wins where features matter, gives up too early where plain tuning helps), and
+Luna passed all five planted LLM cases. Next: plan stage 6, release.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -22,7 +24,9 @@ Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`)
 (public API, data split), `diagnostics.py`, `report.py`, `llm.py`, `advisor.py`
 (prompt, JSON schema, validation), `features.py` (new features as data: ops, checks, pandas code),
 `experiments.py` (apply, auto, scoring, export).
-`tests/`, `benchmarks/datasets.py` (public datasets), `data/` (downloaded, gitignored).
+`tests/`, `benchmarks/datasets.py` (public datasets), `benchmarks/evaluate.py` (tuners, LLM
+rubric, tables; `eval` dependency group), `benchmarks/results/` (committed), `data/` (downloaded and
+LLM answer cache, gitignored).
 `docs/report-rules.md` maps every line of the report to its rule: update it with each new one.
 
 ## Decisions
@@ -120,7 +124,8 @@ features.
 
 ## Models
 - Dev: hosted API first (Tuna AI, `https://api.tunai.tn/v1`). Default `gpt-6-luna`; GPT-OSS 120B
-  (`openai/gpt-oss-120b`) padded plans with changes that did nothing on AI4I. Prices in `.env` are TND
+  (`openai/gpt-oss-120b`) padded plans with changes that did nothing on AI4I, so it is no longer
+  used. Prices in `.env` are TND
 - Local later: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB), same client
 - Switch by config: own small client (`llm.py`) using the `openai` package (optional `llm` extra)
 - If the local model is loaded, train XGBoost on CPU
@@ -135,6 +140,8 @@ Keep it small and free where possible; extend only when a decision needs it.
 - Stage 1 data: synthetic sets with planted problems, AI4I 2020 Predictive Maintenance,
   Diabetes 130-US hospitals, Bike Sharing. No bank or insurance data
 - Every check is tested on planted data, where it must fire, and clean data, where it must not
-- Compare with plain Optuna and FLAML on about 5 public datasets, same compute budget
-- Compare the two LLMs on about 10 diagnosis cases: valid JSON rate, sensible suggestions, score gain
+- Compare with plain Optuna and FLAML on six cases, same number of trials (boostlens's own, and 50),
+  3 seeds
+- LLM: Luna only (GPT-OSS dropped), five planted cases with a code rubric plus `apply()` on the
+  real ones: valid JSON rate, refusals, rubric passes, score gain
 - Tests use a fake LLM; paid runs are started by hand
