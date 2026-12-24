@@ -14,7 +14,8 @@ validation (`docs/suggestions.md`), tried with both models on the six dataset ca
 features as data, tried on four cases (`ai4i-clean` gained most, from power and temperature-rise
 features). Stage 5 (evaluation) is done (`docs/evaluation.md`): against Optuna and FLAML at equal
 trials on six cases (wins where features matter, gives up too early where plain tuning helps), and
-Luna passed all five planted LLM cases. Stage 6 (release) in progress: MIT license, PyPI metadata, trusted publishing on tag.
+Luna passed all five planted LLM cases. Stage 6 (release) is done: 0.1.0 on PyPI under MIT, published by `release.yml` through trusted
+publishing on a version tag (`rc` tags go to TestPyPI). Next: plan stage 7, extras.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 

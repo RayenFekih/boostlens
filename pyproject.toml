@@ -1,6 +1,6 @@
 [project]
 name = "boostlens"
-version = "0.1.0rc1"
+version = "0.1.0"
 description = "Diagnose why an XGBoost model underperforms, test fixes, and show proof."
 readme = "README.md"
 requires-python = ">=3.11"

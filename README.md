@@ -10,8 +10,10 @@
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/boostlens/"><img src="https://img.shields.io/pypi/v/boostlens" alt="PyPI version"></a>
   <a href="https://github.com/RayenFekih/boostlens/actions/workflows/ci.yml"><img src="https://github.com/RayenFekih/boostlens/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="Python 3.11+">
+  <a href="https://github.com/RayenFekih/boostlens/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/XGBoost-classifier%20%7C%20regressor-0e7c86" alt="XGBoost classifier or regressor">
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
 </p>
