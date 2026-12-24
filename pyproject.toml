@@ -1,9 +1,26 @@
 [project]
 name = "boostlens"
-version = "0.1.0"
+version = "0.1.0rc1"
 description = "Diagnose why an XGBoost model underperforms, test fixes, and show proof."
 readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Rayen Fekih" }]
+keywords = ["xgboost", "machine-learning", "diagnostics", "data-leakage", "llm", "model-debugging"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "numpy>=1.26",
     "pandas>=2.2",
@@ -11,6 +28,12 @@ dependencies = [
     "scikit-learn>=1.6",
     "xgboost>=2.1.4",
 ]
+
+[project.urls]
+Homepage = "https://github.com/RayenFekih/boostlens"
+Documentation = "https://github.com/RayenFekih/boostlens/tree/main/docs"
+Issues = "https://github.com/RayenFekih/boostlens/issues"
+Changelog = "https://github.com/RayenFekih/boostlens/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 llm = ["openai>=1.58"]

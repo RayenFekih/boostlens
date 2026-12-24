@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
-    <img src="docs/assets/logo.svg" alt="boostlens" width="360">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/RayenFekih/boostlens/main/docs/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/RayenFekih/boostlens/main/docs/assets/logo.svg" alt="boostlens" width="360">
   </picture>
 </p>
 
@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/diagram.gif" alt="The boostlens pipeline on AI4I: your model, diagnose() finds a leak, suggest() asks an LLM for ideas, apply() keeps the two that beat the noise, and the result is proven on a locked test set" width="900">
+  <img src="https://raw.githubusercontent.com/RayenFekih/boostlens/main/docs/assets/diagram.gif" alt="The boostlens pipeline on AI4I: your model, diagnose() finds a leak, suggest() asks an LLM for ideas, apply() keeps the two that beat the noise, and the result is proven on a locked test set" width="900">
 </p>
 
 Auto-tuners chase a higher score. boostlens first checks whether the score can be trusted, then
@@ -25,10 +25,9 @@ tests each fix against the noise of your own cross-validation. It works on its o
 can add ideas on top.
 
 ```bash
-pip install "boostlens[llm] @ git+https://github.com/RayenFekih/boostlens.git"   # not on PyPI yet
+pip install boostlens            # diagnose and test, no LLM
+pip install "boostlens[llm]"     # adds the client for suggestions from a language model
 ```
-
-Leave out `[llm]` if you will not use a language model.
 
 ## Without an LLM: diagnose, then test your own ideas
 
@@ -84,13 +83,14 @@ The 0.95 was the leak. `result.to_python()` gives the winner as plain Python.
 ## With an LLM: suggestions, and rounds on their own
 
 ```python
-from boostlens import Context
+from boostlens import Context, OpenAICompatible
 
+llm = OpenAICompatible(model="your-model", base_url="https://your-provider/v1")  # any OpenAI-compatible API
 context = Context(
     description="Predict machine failure from sensor readings",
     feature_descriptions={"Torque": "torque on the tool, in Nm"},  # one entry per unclear column
 )
-lens = BoostLens(model, X, y, metric="average_precision", llm="gpt-6-luna", context=context)
+lens = BoostLens(model, X, y, metric="average_precision", llm=llm, context=context)
 
 plan = lens.suggest()                                 # ranked experiments, checked by code
 result = lens.apply(plan, invalid=["PWF", "TWF", "HDF"])
@@ -100,22 +100,22 @@ result = lens.auto(invalid=["PWF", "TWF", "HDF"], max_cost_usd=0.5)   # repeat u
 
 The LLM gets a short summary (feature names, your context, scores and findings), never rows and
 never the test set. It proposes parameter changes, columns to drop and new features from two of
-your columns, such as torque times rotational speed (mechanical power). Code validates each one and builds every
-feature itself. `auto(dry_run=True)` shows the worst-case cost and sends nothing. Any
-OpenAI-compatible API works, including a local Ollama server; the key comes from
-`BOOSTLENS_LLM_API_KEY` or a `.env` file and never appears in a report.
+your columns, such as torque times rotational speed (mechanical power). Code validates each one
+and builds every feature itself. `auto(dry_run=True)` shows the worst-case cost and sends nothing.
+A local Ollama server works too. The key comes from `api_key=`, `BOOSTLENS_LLM_API_KEY` (or
+`OPENAI_API_KEY`) or a `.env` file, and never appears in a report.
 
 On AI4I without the leaking flags, `auto()` added two physical features and raised test average
 precision from 0.769 to 0.841, where Optuna and FLAML reached at most 0.803 in 50 trials
-([evaluation](docs/evaluation.md)).
+([evaluation](https://github.com/RayenFekih/boostlens/blob/main/docs/evaluation.md)).
 
 ## Learn more
 
-- [examples/quickstart.ipynb](examples/quickstart.ipynb): the whole walk-through on AI4I
-- [docs/report-rules.md](docs/report-rules.md): every line of the report and its rule
-- [docs/suggestions.md](docs/suggestions.md): what is sent to the LLM and what code refuses
-- [docs/experiments.md](docs/experiments.md): how `apply()` and `auto()` decide
-- [docs/evaluation.md](docs/evaluation.md): against Optuna and FLAML, and the LLM on planted problems
+- [examples/quickstart.ipynb](https://github.com/RayenFekih/boostlens/blob/main/examples/quickstart.ipynb): the whole walk-through on AI4I
+- [docs/report-rules.md](https://github.com/RayenFekih/boostlens/blob/main/docs/report-rules.md): every line of the report and its rule
+- [docs/suggestions.md](https://github.com/RayenFekih/boostlens/blob/main/docs/suggestions.md): what is sent to the LLM and what code refuses
+- [docs/experiments.md](https://github.com/RayenFekih/boostlens/blob/main/docs/experiments.md): how `apply()` and `auto()` decide
+- [docs/evaluation.md](https://github.com/RayenFekih/boostlens/blob/main/docs/evaluation.md): against Optuna and FLAML, and the LLM on planted problems
 
 ## Development
 

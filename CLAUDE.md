@@ -14,7 +14,7 @@ validation (`docs/suggestions.md`), tried with both models on the six dataset ca
 features as data, tried on four cases (`ai4i-clean` gained most, from power and temperature-rise
 features). Stage 5 (evaluation) is done (`docs/evaluation.md`): against Optuna and FLAML at equal
 trials on six cases (wins where features matter, gives up too early where plain tuning helps), and
-Luna passed all five planted LLM cases. Next: plan stage 6, release.
+Luna passed all five planted LLM cases. Stage 6 (release) in progress: MIT license, PyPI metadata, trusted publishing on tag.
 
 Commit messages follow Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`).
 
@@ -41,7 +41,7 @@ LLM answer cache, gitignored).
 - SHAP values come from XGBoost's `pred_contribs`, without the `shap` package
 - Only the user confirms a leak (`invalid=`); `auto()` lists unanswered questions, never decides
 - New features are row-wise only (two-column ops, cyclic date parts), so they need no fitting
-- LLM prices are read as USD; `max_cost_usd` caps `auto()`. Dev `.env` prices are TND
+- LLM prices are read as USD; `max_cost_usd` caps `auto()`. Dev `.env` prices are in a local currency, not USD
 
 ## Proposed API (not final)
 ```python
@@ -125,7 +125,7 @@ features.
 ## Models
 - Dev: hosted API first (Tuna AI, `https://api.tunai.tn/v1`). Default `gpt-6-luna`; GPT-OSS 120B
   (`openai/gpt-oss-120b`) padded plans with changes that did nothing on AI4I, so it is no longer
-  used. Prices in `.env` are TND
+  used. Dev prices in `.env` are not USD
 - Local later: `qwen3.5:4b` through Ollama on an RTX 4050 Laptop GPU (6 GB), same client
 - Switch by config: own small client (`llm.py`) using the `openai` package (optional `llm` extra)
 - If the local model is loaded, train XGBoost on CPU
