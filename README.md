@@ -17,34 +17,20 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="boostlens on AI4I: diagnose finds a leak, you confirm it, the LLM suggests experiments, apply keeps the two that beat the noise, and the winner exports as plain Python" width="860">
+  <img src="docs/assets/diagram.gif" alt="The boostlens pipeline on AI4I: your model, diagnose() finds a leak, suggest() asks an LLM for ideas, apply() keeps the two that beat the noise, and the result is proven on a locked test set" width="900">
 </p>
 
-Auto-tuners search for a higher score. boostlens first asks whether the score can be trusted, then
-tests each fix against the noise of your own cross-validation:
-
-- **Diagnose with rules, not guesses.** Overfitting, underfitting, too many boosting rounds,
-  leakage, conflicting labels, imbalance, shift over time and data basics, each a plain check
-  with its evidence.
-- **Ask, don't assume.** When a feature looks too good, it asks you whether it is known at
-  prediction time. Only you can confirm a leak.
-- **Let an LLM suggest, let code decide.** The model sees a short summary (never rows, never the
-  test set), proposes experiments in a fixed JSON schema, and code validates, trains and scores
-  every one.
-- **Proof you can keep.** Every step is logged with its numbers and the reason it was kept. A
-  locked test set is used once, and the winner exports as plain Python.
-
-## Install
-
-boostlens is not on PyPI yet. Install it from GitHub:
+Auto-tuners chase a higher score. boostlens first checks whether the score can be trusted, then
+tests each fix against the noise of your own cross-validation. It works on its own, and an LLM
+can add ideas on top.
 
 ```bash
-pip install "boostlens[llm] @ git+https://github.com/RayenFekih/boostlens.git"
+pip install "boostlens[llm] @ git+https://github.com/RayenFekih/boostlens.git"   # not on PyPI yet
 ```
 
-`diagnose()` needs no LLM. Leave out `[llm]` to install without the `openai` package.
+Leave out `[llm]` if you will not use a language model.
 
-## Quick start
+## Without an LLM: diagnose, then test your own ideas
 
 ```python
 from boostlens import BoostLens
@@ -57,93 +43,84 @@ print(lens.diagnose())
 On the [AI4I predictive maintenance](https://archive.ics.uci.edu/dataset/601) data:
 
 ```text
-Scores
-  - average_precision: validation 0.985 (+/- 0.0085 across folds), training 1, ignoring the features 0.0339
 Findings
   - [warning] leakage: The model is almost perfect in validation (AUC 0.993), which is rare on real data. It would lose the most without 'PWF', 'TWF', 'HDF'.
   - [info] imbalance: Only 3.4% of rows (271 of 8000) belong to the rarer class.
 Questions for you
   - Are 'PWF', 'TWF', 'HDF' all known at the moment you make a prediction?
-Assumptions
-  - No time column given, so I used random folds.
-  - No test set given, so I locked away 2000 of 10000 rows as one. Your model was trained on them, so it is not scored on them.
-  ...
 ```
 
-Tell it more and it checks more: `Context(time_column=..., group_column=..., priority="recall",
-description=..., feature_descriptions={...})`. Time and group columns are enforced by code on every
-split, including the test set.
-
-## Suggest, test, repeat
+Eleven rule-based checks (overfitting, boosting rounds, leakage, imbalance, shift, data basics and
+more), each with its evidence and the assumptions it made. Then test your own changes on the same
+folds. A change is kept only if it beats the fold-to-fold noise:
 
 ```python
-lens = BoostLens(model, X, y, metric="average_precision", llm="gpt-6-luna")
+from boostlens import Experiment
 
-plan = lens.suggest()                         # ranked experiments, validated by code
-result = lens.apply(plan, invalid=["PWF"])    # test them; invalid= answers the leak question
-print(result)                                 # every step, its numbers, why it was kept
-print(result.to_python())                     # the winner as plain Python
-
-print(lens.auto(dry_run=True))                # worst-case cost; sends nothing
-result = lens.auto(invalid=["PWF", "TWF", "HDF"], max_rounds=3, max_cost_usd=0.5)
+result = lens.apply(
+    [Experiment("set_params", "validation peaks early", params={"n_estimators": 34}),
+     Experiment("drop_features", "may also be failure flags", features=["OSF", "RNF"])],
+    invalid=["PWF", "TWF", "HDF"],   # your answer: not known when I predict
+)
+print(result)
 ```
 
-`auto()` repeats diagnose, suggest and apply on the best setup so far. It can add features built
-from your columns (ratios, products, differences, date parts), computed by code and never by
-running LLM output. It stops when a round keeps nothing, or at a limit on trials, time or cost.
+```text
+Validation
+  - Your model, refit on the folds: validation 0.9852
+  - After corrections you confirmed: validation 0.8155
+  - Final: validation 0.8312
+Steps
+  - 1. [accepted] correction: PWF, TWF, HDF -- PWF, TWF, HDF removed (you confirmed this is not known when you predict). ...
+  - 2. [accepted] experiment: Set n_estimators=34 -- validation peaks early -- validation average_precision 0.8155 to 0.8312: better by 0.016, more than the noise 0.014 and the minimum 0.005
+  - 3. [rejected] experiment: Drop OSF, RNF -- may also be failure flags -- validation average_precision fell 0.8312 to 0.7905
+Locked test set
+  - your original setup, refit: 0.95
+  - final: 0.8462
+```
 
-Any OpenAI-compatible API works, including a local server such as Ollama. Pass the key as
-`OpenAICompatible(api_key=...)`, as `BOOSTLENS_LLM_API_KEY` (or `OPENAI_API_KEY`), or in a `.env`
-file (see [.env.example](.env.example)). It never appears in a repr, a report or an error.
+The 0.95 was the leak. `result.to_python()` gives the winner as plain Python.
 
-## How it compares
+## With an LLM: suggestions, and rounds on their own
 
-Against Optuna and FLAML at the same number of trials, on the same folds and the same locked test
-set ([full results](docs/evaluation.md)):
+```python
+from boostlens import Context
 
-| Case (test set) | Original | boostlens | Best tuner, same trials | Best tuner, 50 trials |
-|---|---|---|---|---|
-| AI4I without leaks, average precision | 0.769 | **0.841** (6 trials) | 0.777 | 0.793 |
-| Diabetes 130, average precision | 0.200 | 0.215 (4 trials) | 0.209 | **0.216** |
-| Bike Sharing without leaks, RMSE | 70.4 | 70.4 (2 trials) | 68.7 | **65.0** |
-| California housing, RMSE | 0.452 | 0.452 (2 trials) | 0.452 | **0.436** |
+context = Context(
+    description="Predict machine failure from sensor readings",
+    feature_descriptions={"Torque": "torque on the tool, in Nm"},  # one entry per unclear column
+)
+lens = BoostLens(model, X, y, metric="average_precision", llm="gpt-6-luna", context=context)
 
-boostlens wins where new features matter, matches 50 tuner trials on Diabetes with 4, and gives up
-too early where plain tuning helps. On the published AI4I and Bike Sharing data the tuners score
-higher by using columns that leak the answer. boostlens asks about those columns and reports the
-honest score once you confirm them. Its advice was right on all five planted problems.
+plan = lens.suggest()                                 # ranked experiments, checked by code
+result = lens.apply(plan, invalid=["PWF", "TWF", "HDF"])
 
-## Guardrails
+result = lens.auto(invalid=["PWF", "TWF", "HDF"], max_cost_usd=0.5)   # repeat until nothing helps
+```
 
-- A locked test set that the LLM never sees, scored once at the end
-- No raw rows sent to the LLM, and every field that is sent is listed in
-  [docs/suggestions.md](docs/suggestions.md)
-- No free-form code execution: new features are declared as data and built by code
-- A change is kept only if it beats the fold-to-fold noise and a minimum size
-- Limits on trials, time and LLM cost, with a dry run that sends nothing
+The LLM gets a short summary (feature names, your context, scores and findings), never rows and
+never the test set. It proposes parameter changes, columns to drop and new features from two of
+your columns, such as torque times rotational speed (mechanical power). Code validates each one and builds every
+feature itself. `auto(dry_run=True)` shows the worst-case cost and sends nothing. Any
+OpenAI-compatible API works, including a local Ollama server; the key comes from
+`BOOSTLENS_LLM_API_KEY` or a `.env` file and never appears in a report.
 
-## Documentation
+On AI4I without the leaking flags, `auto()` added two physical features and raised test average
+precision from 0.769 to 0.841, where Optuna and FLAML reached at most 0.803 in 50 trials
+([evaluation](docs/evaluation.md)).
 
-| Page | What is in it |
-|---|---|
-| [docs/report-rules.md](docs/report-rules.md) | Every line of the report and the rule behind it |
-| [docs/suggestions.md](docs/suggestions.md) | What is sent to the LLM, the JSON schema, what code refuses |
-| [docs/experiments.md](docs/experiments.md) | How `apply()` and `auto()` decide, and new features |
-| [docs/datasets.md](docs/datasets.md) | What `diagnose()` finds on public datasets |
-| [docs/evaluation.md](docs/evaluation.md) | Against Optuna and FLAML, and the LLM on planted problems |
+## Learn more
 
-Try it on public data (downloaded into `data/`): `uv run python benchmarks/datasets.py ai4i`.
-Cases: `ai4i`, `ai4i-clean`, `diabetes`, `diabetes-nogroup`, `bike`, `bike-clean`, `california`.
+- [examples/quickstart.ipynb](examples/quickstart.ipynb): the whole walk-through on AI4I
+- [docs/report-rules.md](docs/report-rules.md): every line of the report and its rule
+- [docs/suggestions.md](docs/suggestions.md): what is sent to the LLM and what code refuses
+- [docs/experiments.md](docs/experiments.md): how `apply()` and `auto()` decide
+- [docs/evaluation.md](docs/evaluation.md): against Optuna and FLAML, and the LLM on planted problems
 
 ## Development
-
-Needs [uv](https://docs.astral.sh/uv/). Python 3.11 or newer; development uses 3.12.
 
 ```bash
 uv sync
 uv run pytest
 uv run ruff check .
-uv run ruff format .
 ```
-
-The GIF above is drawn by `uv run --with pillow python docs/assets/demo.py` (needs Chrome or Edge).
