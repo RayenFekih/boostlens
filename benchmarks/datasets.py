@@ -1,4 +1,4 @@
-"""Public datasets to try `diagnose()` on. Run: `uv run python benchmarks/datasets.py ai4i`.
+"""Public datasets to try boostlens on. Run: `uv run python benchmarks/datasets.py ai4i`.
 
 Source: UCI Machine Learning Repository, licensed CC BY 4.0. Each dataset's page (see `IDS`) names
 its authors and the paper to cite. Files are downloaded once into `data/`, which git ignores.
@@ -69,6 +69,19 @@ BIKE_COLUMNS = {
 }
 
 
+# From the dataset's own description (scikit-learn, from StatLib, 1990 U.S. census).
+CALIFORNIA_COLUMNS = {
+    "MedInc": "median income in the block group",
+    "HouseAge": "median house age in the block group",
+    "AveRooms": "average number of rooms per household",
+    "AveBedrms": "average number of bedrooms per household",
+    "Population": "block group population",
+    "AveOccup": "average number of household members",
+    "Latitude": "block group latitude",
+    "Longitude": "block group longitude",
+}
+
+
 def described(descriptions: dict, df: pd.DataFrame, features: list[str]) -> dict:
     """Descriptions of the features used. A name that is not a column is an error, not a skip."""
     if unknown := [name for name in descriptions if name not in df.columns]:
@@ -133,6 +146,22 @@ def bike(leaks: bool):
     return model, df, y, features, "neg_root_mean_squared_error", context
 
 
+def california():
+    """Predict the median house value of a census block group. One row per block group."""
+    from sklearn.datasets import fetch_california_housing
+
+    data = fetch_california_housing(data_home=DATA, as_frame=True)
+    df, y = data.frame, data.frame.pop("MedHouseVal")
+    features = list(df.columns)
+    context = Context(
+        description="Predict house values of California districts from 1990 census data",
+        target="median house value of the block group, in hundreds of thousands of dollars",
+        feature_descriptions=described(CALIFORNIA_COLUMNS, df, features),
+    )
+    model = XGBRegressor(n_estimators=200, max_depth=4)
+    return model, df, y, features, "neg_root_mean_squared_error", context
+
+
 CASES = {
     "ai4i": lambda: ai4i(leaks=True),
     "ai4i-clean": lambda: ai4i(leaks=False),
@@ -140,6 +169,7 @@ CASES = {
     "diabetes-nogroup": lambda: diabetes(group=False),
     "bike": lambda: bike(leaks=True),
     "bike-clean": lambda: bike(leaks=False),
+    "california": california,
 }
 
 
