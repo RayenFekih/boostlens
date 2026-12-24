@@ -42,6 +42,12 @@ def test_random_test_set_is_a_fifth_of_the_rows(machines):
     assert any("random folds" in a for a in lens.diagnose().assumptions)
 
 
+def test_group_folds_are_not_reported_as_random(machines):
+    assumptions = BoostLens(*machines, "roc_auc", context=CASES["group"]).diagnose().assumptions
+    assert not any("random folds" in a for a in assumptions)
+    assert any("keep each machine_id together" in a for a in assumptions)
+
+
 def test_time_and_group_report_the_unused_rows(machines):
     lens = BoostLens(*machines, "roc_auc", context=CASES["both"])
     unused = 2000 - len(lens._X) - len(lens._X_test)

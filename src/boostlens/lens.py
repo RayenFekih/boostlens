@@ -92,8 +92,13 @@ class BoostLens:
         groups = _group_codes(X_train, self.context.group_column)
         self._findings = self._split_column_findings()
         self._assumptions = []
-        if time is None:
+        if time is None and groups is None:
             self._assumptions.append("No time column given, so I used random folds.")
+        elif time is None:
+            self._assumptions.append(
+                "No time column given, so I used folds that keep each "
+                f"{self.context.group_column} together, in random order."
+            )
         if groups is None:
             self._assumptions.append("No group column given, so I assumed rows are independent.")
 

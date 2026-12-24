@@ -13,7 +13,8 @@ decides whether it appears, and the numbers are filled in.
 
 | Reason (when) | Assumption shown | Code |
 |---|---|---|
-| `context.time_column` is not set | No time column given, so I used random folds. | `lens.py` |
+| Neither `context.time_column` nor `context.group_column` is set | No time column given, so I used random folds. | `lens.py` |
+| `context.group_column` is set, `context.time_column` is not | No time column given, so I used folds that keep each `<group column>` together, in random order. | `lens.py` |
 | `context.group_column` is not set | No group column given, so I assumed rows are independent. | `lens.py` |
 | `X_test` is not passed | No test set given, so I locked away N of M rows as one. Your model was trained on them, so it is not scored on them. | `lens.py` |
 | No `X_test`, and some rows fit neither side (happens with time **and** group) | Respecting time and groups leaves N rows out of training and test. | `lens.py` |
