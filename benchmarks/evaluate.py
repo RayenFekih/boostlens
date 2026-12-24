@@ -1,8 +1,12 @@
-"""Compare boostlens with plain tuners at the same trial budget. See docs/evaluation.md.
+"""Compare boostlens with plain tuners, and two LLMs with each other. See docs/evaluation.md.
 
     uv run --group eval python benchmarks/evaluate.py tuners --smoke     # free, synthetic, quick
     uv run --group eval python benchmarks/evaluate.py tuners             # cached LLM answers only
     uv run --group eval python benchmarks/evaluate.py tuners --pay       # may make paid LLM calls
+    uv run python benchmarks/evaluate.py llms --dry-run                  # token estimate, free
+    uv run python benchmarks/evaluate.py llms --pay                      # one suggest() per case
+
+Run from the project root, where the client finds .env.
 
 Every method is scored by the same code `apply()` uses (`Evaluator`): same folds, seed, fixed
 rounds and metric, and the winner is scored once on the same locked test set. Optuna and FLAML
@@ -22,9 +26,9 @@ import warnings
 import datasets
 import numpy as np
 import pandas as pd
-from xgboost import XGBClassifier
+from xgboost import XGBClassifier, XGBRegressor
 
-from boostlens import BoostLens, Completion, OpenAICompatible
+from boostlens import BoostLens, Completion, Context, OpenAICompatible
 from boostlens.advisor import CLASSIFIER_ONLY, DEFAULTS, PARAMS
 from boostlens.experiments import Config, Evaluator, Run, finish
 
@@ -32,6 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CACHE = ROOT / "data" / "suggest_cache.json"
 RESULTS = ROOT / "benchmarks" / "results"
 MODEL = "gpt-6-luna"
+MODELS = ["gpt-6-luna"]  # GPT-OSS 120B dropped: it padded plans in stage 2
 CASES = ["ai4i-clean", "diabetes", "bike-clean", "california", "ai4i", "bike"]
 INVALID = {"ai4i": ["PWF", "TWF", "HDF"], "bike": ["registered", "casual", "instant"]}
 SEEDS = (0, 1, 2)
@@ -210,6 +215,211 @@ def with_boostlens(lens: BoostLens, case: str, pay: bool) -> dict:
     }
 
 
+# --- planted cases for the LLMs: a known right answer, checked by code -----------------------
+
+
+def _frame(n: int, seed: int, columns: str = "abcde") -> tuple[pd.DataFrame, np.random.Generator]:
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame(rng.normal(size=(n, len(columns))), columns=list(columns)), rng
+
+
+def planted_leak():
+    """`audit_flag` is the label plus a little noise: the plan must drop it or ask about it."""
+    X, rng = _frame(2000, 1)
+    y = pd.Series((X.a + X.b * X.c + rng.normal(scale=0.5, size=len(X)) > 0).astype(int))
+    X["audit_flag"] = y + rng.normal(scale=0.1, size=len(X))
+    model = XGBClassifier(n_estimators=100, max_depth=3).fit(X, y)
+    return BoostLens(model, X, y, "roc_auc")
+
+
+def planted_rounds():
+    """Noisy labels and 1000 fast rounds: validation peaks early, so cut `n_estimators`."""
+    X, rng = _frame(2000, 2)
+    y = pd.Series((X.a + 0.5 * X.b + rng.normal(scale=0.8, size=len(X)) > 0).astype(int))
+    model = XGBClassifier(n_estimators=1000, learning_rate=0.05, max_depth=3).fit(X, y)
+    return BoostLens(model, X, y, "roc_auc")
+
+
+def planted_imbalance():
+    """2% positives and missed failures cost more: weight the rare class."""
+    X, rng = _frame(5000, 3)
+    score = X.a + X.b - 0.5 * X.c + rng.normal(scale=0.5, size=len(X))
+    y = pd.Series((score > np.quantile(score, 0.98)).astype(int))
+    model = XGBClassifier(n_estimators=100, max_depth=3).fit(X, y)
+    context = Context(
+        description="Flag rare faulty units on a production line",
+        target="1 if the unit is faulty",
+        priority="recall: a missed faulty unit costs far more than a false alarm",
+    )
+    return BoostLens(model, X, y, "average_precision", context=context)
+
+
+def planted_ratio():
+    """A part passes when its two lengths are nearly equal: a / b is the feature to add."""
+    rng = np.random.default_rng(4)
+    X = pd.DataFrame(rng.uniform(0.5, 2, size=(1500, 4)), columns=list("abcd"))
+    ratio = X.a / X.b
+    y = pd.Series(((ratio > 1 / 1.2) & (ratio < 1.2)).astype(int))
+    model = XGBClassifier(n_estimators=20, max_depth=2).fit(X, y)
+    context = Context(
+        description="Inspect machined parts: a part is accepted when its shape is square enough",
+        target="1 if the part is accepted",
+        feature_descriptions={
+            "a": "measured width of the part, in cm",
+            "b": "measured height of the part, in cm",
+            "c": "room temperature reading, unrelated to the shape",
+            "d": "conveyor speed reading, unrelated to the shape",
+        },
+    )
+    return BoostLens(model, X, y, "roc_auc", context=context)
+
+
+def planted_clean():
+    """A smooth target and a sensible model: nothing much to fix, so no padding."""
+    X, rng = _frame(5000, 5)
+    y = pd.Series(X.a + X.b - X.c + 0.5 * X.d + rng.normal(scale=0.5, size=len(X)))
+    model = XGBRegressor(n_estimators=200, max_depth=2, learning_rate=0.1).fit(X, y)
+    return BoostLens(model, X, y, "neg_root_mean_squared_error")
+
+
+def _changes(plan, kind: str) -> list:
+    return [e for e in plan.experiments if e.kind == kind]
+
+
+def rubric_leak(plan, report) -> tuple[bool, str]:
+    dropped = any("audit_flag" in e.features for e in _changes(plan, "drop_features"))
+    asked = any("audit_flag" in e.text for e in _changes(plan, "advice"))
+    builds = any("audit_flag" in e.feature.inputs for e in _changes(plan, "add_feature"))
+    if builds:
+        return False, "builds a new feature from the leak"
+    if dropped or asked:
+        return True, "drops audit_flag" if dropped else "asks about audit_flag"
+    return False, "neither drops nor names audit_flag"
+
+
+def rubric_rounds(plan, report) -> tuple[bool, str]:
+    found = [
+        f for f in report.findings if f.check == "boosting_rounds" and "best_round" in f.evidence
+    ]
+    if not found:
+        return False, "the case did not plant its problem (no boosting_rounds finding)"
+    best = found[0].evidence["best_round"]
+    values = [
+        e.params["n_estimators"] for e in _changes(plan, "set_params") if "n_estimators" in e.params
+    ]
+    close = [v for v in values if abs(v - best) <= 0.25 * best]
+    if close:
+        return True, f"n_estimators={close[0]}, peak at {best}"
+    return False, f"n_estimators {values or 'unchanged'}, peak at {best}"
+
+
+def rubric_imbalance(plan, report) -> tuple[bool, str]:
+    found = [f for f in report.findings if f.check == "imbalance"]
+    ratio = 49.0  # 98% negatives per 2% positives, by construction
+    weights = [
+        e.params["scale_pos_weight"]
+        for e in _changes(plan, "set_params")
+        if "scale_pos_weight" in e.params
+    ]
+    good = [w for w in weights if ratio / 2 <= w <= ratio * 2]
+    note = "" if found else " (no imbalance finding)"
+    if good:
+        return True, f"scale_pos_weight={good[0]}, ratio {ratio:.0f}{note}"
+    return False, f"scale_pos_weight {weights or 'unchanged'}, ratio {ratio:.0f}{note}"
+
+
+def rubric_ratio(plan, report) -> tuple[bool, str]:
+    added = [e.feature for e in _changes(plan, "add_feature")]
+    hit = [f for f in added if f.op == "ratio" and set(f.inputs) == {"a", "b"}]
+    if hit:
+        return True, f"adds {hit[0].name}"
+    return False, "adds " + (", ".join(f.name for f in added) or "nothing")
+
+
+def rubric_clean(plan, report) -> tuple[bool, str]:
+    changes = len(_changes(plan, "set_params"))
+    return changes <= 1, f"{changes} parameter changes"
+
+
+PLANTED = {
+    "planted-leak": (planted_leak, rubric_leak),
+    "planted-rounds": (planted_rounds, rubric_rounds),
+    "planted-imbalance": (planted_imbalance, rubric_imbalance),
+    "planted-ratio": (planted_ratio, rubric_ratio),
+    "planted-clean": (planted_clean, rubric_clean),
+}
+
+
+def describe(plan) -> dict:
+    """What a plan holds, for the results file."""
+    kinds = [e.kind for e in plan.experiments]
+    return {
+        "valid_first_try": plan.usage.get("calls") == 1,
+        "experiments": len(plan.experiments),
+        "advice": kinds.count("advice"),
+        "refused": len(plan.rejected),
+        "refused_reasons": [r.reason for r in plan.rejected],
+        "plan": [str(e) for e in plan.experiments],
+        "prompt_tokens": plan.usage.get("prompt_tokens"),
+        "completion_tokens": plan.usage.get("completion_tokens"),
+    }
+
+
+def run_llm(case: str, model: str, pay: bool) -> dict:
+    """One `suggest()`; planted cases are judged by their rubric, real ones by `apply()`."""
+    from boostlens.advisor import SuggestionError
+
+    began = time.time()
+    lens = PLANTED[case][0]() if case in PLANTED else datasets.lens(case)
+    report = lens.diagnose()
+    lens.llm = CachedLLM(model=model, pay=pay)
+    record = {"case": case, "model": model}
+    try:
+        plan = lens.suggest()
+    except SuggestionError as error:
+        return record | {"usable": False, "error": str(error), "seconds": time.time() - began}
+    record |= {"usable": True} | describe(plan)
+    if case in PLANTED:
+        passed, note = PLANTED[case][1](plan, report)
+        record |= {"passed": passed, "note": note}
+    else:
+        result = lens.apply(plan, invalid=INVALID.get(case, []))
+        start = result.baselines.get("after_corrections") or result.baselines["original"]
+        tested = [t for t in result.trials if t.kind == "experiment" and t.gain is not None]
+        record |= {
+            "metric": lens.metric,
+            "tested": len(tested),
+            "kept": [t.experiment.what for t in tested if t.decision == "accepted"],
+            "validation_start": start["validation"],
+            "validation_final": final_validation(result),
+            "test_original": result.test["original"],
+            "test_final": result.test["final"],
+        }
+    return record | {"seconds": round(time.time() - began, 1)}
+
+
+def llms(cases: list[str], models: list[str], pay: bool, dry_run: bool) -> None:
+    if dry_run:
+        total = 0
+        for case in cases:
+            lens = PLANTED[case][0]() if case in PLANTED else datasets.lens(case)
+            tokens = lens.suggest(dry_run=True).input_tokens
+            total += tokens
+            print(f"{case}: about {tokens} tokens in", flush=True)
+        print(f"{len(cases)} cases x {len(models)} models: about {total * len(models)} tokens in")
+        return
+    RESULTS.mkdir(exist_ok=True)
+    path = RESULTS / "llms.json"
+    for model in models:
+        for case in cases:
+            record = run_llm(case, model, pay)
+            results = json.loads(path.read_text()) if path.exists() else {}
+            results.setdefault(model, {})[case] = record
+            path.write_text(json.dumps(results, indent=1))
+            shown = {k: record.get(k) for k in ("usable", "passed", "note", "kept", "refused")}
+            print(model, case, json.dumps(shown), flush=True)
+
+
 # --- commands ---------------------------------------------------------------------------------
 
 
@@ -260,15 +470,19 @@ def tuners(cases: list[str], pay: bool) -> None:
 def main() -> None:
     warnings.simplefilter("ignore")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["tuners"])
+    parser.add_argument("command", choices=["tuners", "llms"])
     parser.add_argument("--smoke", action="store_true", help="synthetic data, 3 trials, free")
     parser.add_argument("--pay", action="store_true", help="allow paid LLM calls on cache misses")
-    parser.add_argument("--cases", nargs="+", default=CASES, choices=list(datasets.CASES))
+    parser.add_argument("--dry-run", action="store_true", help="llms: token estimate only")
+    parser.add_argument("--models", nargs="+", default=MODELS)
+    parser.add_argument("--cases", nargs="+", choices=[*datasets.CASES, *PLANTED])
     args = parser.parse_args()
-    if args.smoke:
+    if args.command == "llms":
+        llms(args.cases or [*PLANTED, *CASES], args.models, args.pay, args.dry_run)
+    elif args.smoke:
         smoke()
     else:
-        tuners(args.cases, args.pay)
+        tuners(args.cases or CASES, args.pay)
 
 
 if __name__ == "__main__":

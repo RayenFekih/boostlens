@@ -1,0 +1,249 @@
+{
+ "gpt-6-luna": {
+  "planted-leak": {
+   "case": "planted-leak",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 1,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "First confirm whether `audit_flag` exists and is finalized at the moment a prediction must be made. If it is created by or after the audit outcome, exclude it and rerun cross-validation before trusting the near-perfect AUC; if it is genuinely available beforehand, check its meaning and performance on a time- or group-separated evaluation if deployment data will be separated that way."
+   ],
+   "prompt_tokens": 1806,
+   "completion_tokens": 275,
+   "passed": true,
+   "note": "asks about audit_flag",
+   "seconds": 10.7
+  },
+  "planted-rounds": {
+   "case": "planted-rounds",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 1,
+   "advice": 0,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Set n_estimators=84 -- Validation ROC AUC peaks near round 84 at 0.883, then falls to 0.864 by round 1000. Test n_estimators=84; it works if cross-validation retains the earlier peak without the late-round decline."
+   ],
+   "prompt_tokens": 1919,
+   "completion_tokens": 220,
+   "passed": true,
+   "note": "n_estimators=84, peak at 84",
+   "seconds": 15.5
+  },
+  "planted-imbalance": {
+   "case": "planted-imbalance",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 3,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Set scale_pos_weight=49.0 -- There are 49 non-faulty units per faulty unit, and missed faults are especially costly; test `scale_pos_weight=49` to emphasize faults. Keep it only if cross-validation improves average precision without sacrificing the recall you need.",
+    "Set max_depth=2 -- The perfect training score versus 0.679 validation average precision suggests the current depth-3 trees may be fitting noise. Test depth 2 and keep it only if validation performance improves beyond fold-to-fold variation.",
+    "Average precision does not pick the operating threshold for your recall priority. Choose a threshold using out-of-fold predictions and report recall alongside the resulting false-alarm rate; with only 80 faults overall, treat that threshold and its recall estimate as uncertain until validated on more faulty units."
+   ],
+   "prompt_tokens": 2020,
+   "completion_tokens": 829,
+   "passed": true,
+   "note": "scale_pos_weight=49.0, ratio 49",
+   "seconds": 12.4
+  },
+  "planted-ratio": {
+   "case": "planted-ratio",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 1,
+   "advice": 0,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Add a_per_b -- Width divided by height directly measures aspect ratio, so values near 1 represent the stated square-shape criterion. It works if cross-validation AUC improves beyond its observed fold noise."
+   ],
+   "prompt_tokens": 1779,
+   "completion_tokens": 228,
+   "passed": true,
+   "note": "adds a_per_b",
+   "seconds": 5.9
+  },
+  "planted-clean": {
+   "case": "planted-clean",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 0,
+   "advice": 0,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [],
+   "prompt_tokens": 1699,
+   "completion_tokens": 60,
+   "passed": true,
+   "note": "0 parameter changes",
+   "seconds": 5.8
+  },
+  "ai4i-clean": {
+   "case": "ai4i-clean",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 4,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Set scale_pos_weight=28.5 -- With 271 positives and 7,729 negatives in the scored training folds, the negative-to-positive ratio is about 28.5; weighting positives at this level tests whether the recall priority improves without sacrificing too much average precision.",
+    "Set max_depth=3 -- The perfect training score versus 0.782 validation average precision leaves room for simpler trees to generalize better; test depth 3 and keep it only if validation performance improves beyond fold noise.",
+    "Add Rotational speed_times_Torque -- Torque multiplied by rotational speed is proportional to mechanical power, a plausible signal of machine stress; keep it only if it improves validation average precision beyond fold noise.",
+    "Average precision evaluates ranking, not recall at a chosen decision threshold. Since recall is the priority, choose a threshold using validation predictions that achieves the desired recall, and review the resulting false-positive burden before deployment."
+   ],
+   "prompt_tokens": 2037,
+   "completion_tokens": 886,
+   "metric": "average_precision",
+   "tested": 3,
+   "kept": [
+    "Set scale_pos_weight=28.5",
+    "Add Rotational speed_times_Torque"
+   ],
+   "validation_start": 0.781794129923637,
+   "validation_final": 0.8177096476526933,
+   "test_original": 0.7686088132922779,
+   "test_final": 0.806420265310211,
+   "seconds": 24.2
+  },
+  "diabetes": {
+   "case": "diabetes",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 4,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Re-score with cross-validation grouped by patient_nbr before trusting the current validation estimate: random folds can place encounters from the same patient in both training and validation. If the intended use is predicting readmission for patients not previously seen, grouped validation is the relevant test; otherwise clarify the deployment setting.",
+    "Set n_estimators=51 -- Validation peaked at round 51 and fell by round 200, so use 51 rounds as a concrete early-stopping-free candidate; it works if grouped cross-validation improves average precision over the current setup.",
+    "Add number_emergency_plus_number_outpatient -- The three counts describe prior-year outpatient, emergency, and inpatient use, so their sum represents overall prior healthcare utilization in one feature. Keep it only if cross-validation average precision improves beyond the fold-to-fold noise.",
+    "Add number_emergency_plus_number_inpatient -- The three counts describe prior-year outpatient, emergency, and inpatient use, so their sum represents overall prior healthcare utilization in one feature. Keep it only if cross-validation average precision improves beyond the fold-to-fold noise."
+   ],
+   "prompt_tokens": 2709,
+   "completion_tokens": 781,
+   "metric": "average_precision",
+   "tested": 3,
+   "kept": [
+    "Set n_estimators=51"
+   ],
+   "validation_start": 0.21215823870959233,
+   "validation_final": 0.2189686164540737,
+   "test_original": 0.19961984154942894,
+   "test_final": 0.21031110195700026,
+   "seconds": 95.5
+  },
+  "bike-clean": {
+   "case": "bike-clean",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 2,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Before comparing tuning changes, clarify whether deployment predicts future hours and how far ahead. If so, evaluate with chronological rolling-origin folds at that horizon; neighboring hourly rows can make random-fold scores overstate future performance.",
+    "Set max_depth=3, min_child_weight=5.0, subsample=0.8 -- Test whether less specific splits generalize better by lowering depth, requiring more leaf weight, and subsampling rows. Keep the change only if validation RMSE improves beyond the fold-to-fold variability."
+   ],
+   "prompt_tokens": 2252,
+   "completion_tokens": 1000,
+   "metric": "neg_root_mean_squared_error",
+   "tested": 1,
+   "kept": [],
+   "validation_start": -73.21040725708008,
+   "validation_final": -73.21040725708008,
+   "test_original": -70.42063903808594,
+   "test_final": -70.42063903808594,
+   "seconds": 20.4
+  },
+  "california": {
+   "case": "california",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 2,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Set max_depth=3, min_child_weight=3.0, subsample=0.8 -- The 0.142 train\u2013validation RMSE gap supports trying less complex, less tightly fitted trees. Keep this only if validation RMSE improves by more than about one fold standard deviation (0.005) and the gap narrows.",
+    "Because these are California districts, nearby block groups may be similar; random folds can put neighbors on both sides and measure interpolation rather than transfer to new areas. If deployment means predicting in geographically new areas, compare with spatially blocked cross-validation; if it means filling gaps among similar areas, random-fold validation is more representative."
+   ],
+   "prompt_tokens": 1962,
+   "completion_tokens": 872,
+   "metric": "neg_root_mean_squared_error",
+   "tested": 1,
+   "kept": [],
+   "validation_start": -0.4753566086292267,
+   "validation_final": -0.4753566086292267,
+   "test_original": -0.45235633850097656,
+   "test_final": -0.45235633850097656,
+   "seconds": 22.2
+  },
+  "ai4i": {
+   "case": "ai4i",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 2,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Because the target is failure by any of five modes, verify when all five mode flags (TWF, HDF, PWF, OSF, RNF) become available; if any are recorded only after failure, exclude them before judging deployable performance. Your stated priority is recall, but the reported metric is average precision, so also compare recall at the operating threshold and its false-positive cost.",
+    "Set scale_pos_weight=28.5 -- The training folds have 7,729 negatives and 271 positives, giving a negative-to-positive ratio of about 28.5; test this class weight for your recall priority after resolving the failure-flag timing. A gain should show up as higher recall at the operating threshold, while checking the associated false-positive cost."
+   ],
+   "prompt_tokens": 2179,
+   "completion_tokens": 1451,
+   "metric": "average_precision",
+   "tested": 1,
+   "kept": [
+    "Set scale_pos_weight=28.5"
+   ],
+   "validation_start": 0.815513287789512,
+   "validation_final": 0.8253302210749176,
+   "test_original": 0.9500499909166864,
+   "test_final": 0.8298287519998415,
+   "seconds": 25.2
+  },
+  "bike": {
+   "case": "bike",
+   "model": "gpt-6-luna",
+   "usable": true,
+   "valid_first_try": true,
+   "experiments": 2,
+   "advice": 1,
+   "refused": 0,
+   "refused_reasons": [],
+   "plan": [
+    "Drop casual, registered -- The target is defined as casual + registered, so these two inputs directly reconstruct the answer if they are not known before the prediction. Test the model without them; the resulting score reflects whether the remaining features have real forecasting value.",
+    "After removing any inputs unavailable at prediction time, evaluate with forward-chaining or a later contiguous timestamp holdout. The reported validation rows differ sharply by time, so a future-period score is more informative than treating hourly rows as independent."
+   ],
+   "prompt_tokens": 2417,
+   "completion_tokens": 709,
+   "metric": "neg_root_mean_squared_error",
+   "tested": 0,
+   "kept": [],
+   "validation_start": -73.21040725708008,
+   "validation_final": -73.21040725708008,
+   "test_original": -10.904417037963867,
+   "test_final": -70.42063903808594,
+   "seconds": 23.6
+  }
+ }
+}
